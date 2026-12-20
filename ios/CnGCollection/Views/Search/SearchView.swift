@@ -1,0 +1,168 @@
+import SwiftUI
+
+struct SearchView: View {
+    @State private var query: String = ""
+    @State private var selectedFilter: SearchFilterType = .all
+    @State private var results: [CatalogItem] = []
+    @State private var isLoading: Bool = false
+    @State private var errorMessage: String? = nil
+    @State private var searchTask: Task<Void, Never>? = nil
+
+    private let quickSearches: [(label: String, query: String, filter: SearchFilterType)] = [
+        ("Umbreon VMAX", "Umbreon VMAX", .english),
+        ("Charizard ex", "Charizard ex", .all),
+        ("151 Booster Box", "151 Booster", .sealed),
+        ("Pikachu Japanese", "Pikachu", .japanese),
+        ("Prismatic Evolutions", "Prismatic Evolutions", .all)
+    ]
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 14) {
+                    filterPills
+
+                    if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        popularSearchesSection
+                    } else if isLoading {
+                        ProgressView("Searching prices...")
+                            .tint(CollectorTheme.emerald)
+                            .foregroundStyle(CollectorTheme.textSecondary)
+                            .padding(.top, 48)
+                    } else if let errorMessage {
+                        VStack(spacing: 8) {
+                            Image(systemName: "wifi.exclamationmark")
+                                .font(.title2)
+                                .foregroundStyle(CollectorTheme.crimson)
+                            Text(errorMessage)
+                                .font(.caption)
+                                .foregroundStyle(CollectorTheme.textSecondary)
+                        }
+                        .padding(.top, 48)
+                    } else if results.isEmpty {
+                        VStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.title2)
+                                .foregroundStyle(CollectorTheme.textSecondary)
+                            Text("No matches for \"\(query)\"")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(CollectorTheme.textPrimary)
+                            Text(selectedFilter == .sealed
+                                 ? "Sealed pricing requires your Cloudflare Worker URL in Portfolio → Settings."
+                                 : "Try searching by Pokémon name, set name, or card number.")
+                                .font(.caption)
+                                .foregroundStyle(CollectorTheme.textSecondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .padding(.top, 48)
+                    } else {
+                        LazyVStack(spacing: 10) {
+                            ForEach(results) { item in
+                                NavigationLink(value: item) {
+                                    CatalogRowView(item: item)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 24)
+            }
+            .background(CollectorTheme.background.ignoresSafeArea())
+            .navigationTitle("Search")
+            .searchable(text: $query, prompt: "Cards, Japanese, slabs, sealed...")
+            .onChange(of: query) { _, _ in scheduleSearch() }
+            .onChange(of: selectedFilter) { _, _ in scheduleSearch() }
+            .navigationDestination(for: CatalogItem.self) { item in
+                ItemDetailView(initialItem: item)
+            }
+        }
+    }
+
+    private var filterPills: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(SearchFilterType.allCases) { filter in
+                    Button {
+                        selectedFilter = filter
+                    } label: {
+                        Text(filter.title)
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(
+                                Capsule().fill(
+                                    selectedFilter == filter ? CollectorTheme.emerald : CollectorTheme.surface
+                                )
+                            )
+                            .foregroundStyle(
+                                selectedFilter == filter ? Color.black : CollectorTheme.textSecondary
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var popularSearchesSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Popular Searches")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(CollectorTheme.textSecondary)
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 10)], spacing: 10) {
+                ForEach(quickSearches, id: \.label) { entry in
+                    Button {
+                        selectedFilter = entry.filter
+                        query = entry.query
+                    } label: {
+                        HStack {
+                            Image(systemName: "magnifyingglass")
+                                .font(.caption)
+                                .foregroundStyle(CollectorTheme.emerald)
+                            Text(entry.label)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(CollectorTheme.textPrimary)
+                                .lineLimit(1)
+                            Spacer()
+                        }
+                        .padding(12)
+                        .collectorCard(cornerRadius: 12)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.top, 8)
+    }
+
+    private func scheduleSearch() {
+        searchTask?.cancel()
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            results = []
+            isLoading = false
+            errorMessage = nil
+            return
+        }
+        searchTask = Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            await runSearch(query: trimmed, filter: selectedFilter)
+        }
+    }
+
+    @MainActor
+    private func runSearch(query: String, filter: SearchFilterType) async {
+        isLoading = true
+        errorMessage = nil
+        do {
+            results = try await PricingAPIClient.shared.search(query: query, type: filter, limit: 30)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+}

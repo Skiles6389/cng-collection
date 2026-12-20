@@ -1,0 +1,261 @@
+import Foundation
+import SwiftData
+
+@Model
+final class OwnedItem {
+    var id: UUID
+    var catalogId: String
+    var name: String
+    var setName: String
+    var setCode: String
+    var cardNumber: String?
+    var languageRaw: String
+    var categoryRaw: String
+    var imageUrl: String?
+    var variantName: String
+
+    // Ownership & grading
+    var quantity: Int
+    var conditionRaw: String
+    var isGraded: Bool
+    var gradingCompanyRaw: String?
+    var gradeValue: String?
+    var certNumber: String?
+
+    // Financial tracking
+    var unitCostBasis: Double
+    var unitMarketPrice: Double
+    var customGradedValueOverride: Double?
+    var purchaseDate: Date
+    var addedAt: Date
+    var lastPriceSyncAt: Date?
+    var notes: String
+
+    init(
+        id: UUID = UUID(),
+        catalogId: String,
+        name: String,
+        setName: String,
+        setCode: String = "",
+        cardNumber: String? = nil,
+        language: ItemLanguage = .english,
+        category: ItemCategory = .single,
+        imageUrl: String? = nil,
+        variantName: String = "Normal",
+        quantity: Int = 1,
+        condition: CardCondition = .nearMint,
+        isGraded: Bool = false,
+        gradingCompany: GradingCompany? = nil,
+        gradeValue: String? = nil,
+        certNumber: String? = nil,
+        unitCostBasis: Double = 0,
+        unitMarketPrice: Double = 0,
+        customGradedValueOverride: Double? = nil,
+        purchaseDate: Date = Date(),
+        addedAt: Date = Date(),
+        lastPriceSyncAt: Date? = Date(),
+        notes: String = ""
+    ) {
+        self.id = id
+        self.catalogId = catalogId
+        self.name = name
+        self.setName = setName
+        self.setCode = setCode
+        self.cardNumber = cardNumber
+        self.languageRaw = language.rawValue
+        self.categoryRaw = category.rawValue
+        self.imageUrl = imageUrl
+        self.variantName = variantName
+        self.quantity = max(1, quantity)
+        self.conditionRaw = condition.rawValue
+        self.isGraded = isGraded
+        self.gradingCompanyRaw = gradingCompany?.rawValue
+        self.gradeValue = gradeValue
+        self.certNumber = certNumber
+        self.unitCostBasis = max(0, unitCostBasis)
+        self.unitMarketPrice = max(0, unitMarketPrice)
+        self.customGradedValueOverride = customGradedValueOverride
+        self.purchaseDate = purchaseDate
+        self.addedAt = addedAt
+        self.lastPriceSyncAt = lastPriceSyncAt
+        self.notes = notes
+    }
+
+    var language: ItemLanguage {
+        ItemLanguage(rawValue: languageRaw) ?? .english
+    }
+
+    var category: ItemCategory {
+        ItemCategory(rawValue: categoryRaw) ?? .single
+    }
+
+    var gradingCompany: GradingCompany? {
+        gradingCompanyRaw.flatMap { GradingCompany(rawValue: $0) }
+    }
+
+    var effectiveUnitValue: Double {
+        if isGraded, let override = customGradedValueOverride, override > 0 {
+            return override
+        }
+        return unitMarketPrice
+    }
+
+    var totalValue: Double {
+        effectiveUnitValue * Double(quantity)
+    }
+
+    var totalCostBasis: Double {
+        unitCostBasis * Double(quantity)
+    }
+
+    var unrealizedGain: Double {
+        totalValue - totalCostBasis
+    }
+
+    var unrealizedGainPercent: Double {
+        guard totalCostBasis > 0 else { return 0 }
+        return (unrealizedGain / totalCostBasis) * 100.0
+    }
+
+    var gradeDisplayBadge: String? {
+        guard isGraded, let company = gradingCompanyRaw, let grade = gradeValue, !grade.isEmpty else {
+            return nil
+        }
+        return "\(company) \(grade)"
+    }
+}
+
+@Model
+final class PortfolioSnapshot {
+    var dateKey: String // YYYY-MM-DD
+    var date: Date
+    var totalValue: Double
+    var totalCostBasis: Double
+
+    init(dateKey: String, date: Date = Date(), totalValue: Double, totalCostBasis: Double) {
+        self.dateKey = dateKey
+        self.date = date
+        self.totalValue = totalValue
+        self.totalCostBasis = totalCostBasis
+    }
+}
+
+enum PortfolioFilter: String, CaseIterable, Identifiable {
+    case all = "All"
+    case english = "English"
+    case japanese = "Japanese"
+    case slabs = "Slabs"
+    case sealed = "Sealed"
+
+    var id: String { rawValue }
+}
+
+enum PortfolioSortOption: String, CaseIterable, Identifiable {
+    case valueDesc = "Value"
+    case gainPercentDesc = "Gain %"
+    case nameAsc = "Name"
+    case dateAddedDesc = "Date Added"
+
+    var id: String { rawValue }
+}
+
+struct PortfolioLineInput {
+    let quantity: Int
+    let unitMarketPrice: Double
+    let unitCostBasis: Double
+    let isGraded: Bool
+    let customGradedValueOverride: Double?
+    let language: ItemLanguage
+    let category: ItemCategory
+
+    var effectiveUnitValue: Double {
+        if isGraded, let override = customGradedValueOverride, override > 0 {
+            return override
+        }
+        return unitMarketPrice
+    }
+}
+
+struct PortfolioSummary: Equatable {
+    let totalValue: Double
+    let totalCostBasis: Double
+    let unrealizedGain: Double
+    let unrealizedGainPercent: Double
+    let totalUnits: Int
+    let englishValue: Double
+    let japaneseValue: Double
+    let slabsValue: Double
+    let sealedValue: Double
+}
+
+enum PortfolioMath {
+    static func summarize(_ lines: [PortfolioLineInput]) -> PortfolioSummary {
+        var totalValue = 0.0
+        var totalCost = 0.0
+        var totalUnits = 0
+        var englishValue = 0.0
+        var japaneseValue = 0.0
+        var slabsValue = 0.0
+        var sealedValue = 0.0
+
+        for line in lines {
+            let qty = max(0, line.quantity)
+            let lineVal = line.effectiveUnitValue * Double(qty)
+            let lineCost = line.unitCostBasis * Double(qty)
+            totalValue += lineVal
+            totalCost += lineCost
+            totalUnits += qty
+
+            if line.isGraded {
+                slabsValue += lineVal
+            } else if line.category == .sealed {
+                sealedValue += lineVal
+            } else if line.language == .japanese {
+                japaneseValue += lineVal
+            } else {
+                englishValue += lineVal
+            }
+        }
+
+        let gain = totalValue - totalCost
+        let gainPct = totalCost > 0 ? (gain / totalCost) * 100.0 : 0.0
+
+        return PortfolioSummary(
+            totalValue: round2(totalValue),
+            totalCostBasis: round2(totalCost),
+            unrealizedGain: round2(gain),
+            unrealizedGainPercent: round2(gainPct),
+            totalUnits: totalUnits,
+            englishValue: round2(englishValue),
+            japaneseValue: round2(japaneseValue),
+            slabsValue: round2(slabsValue),
+            sealedValue: round2(sealedValue)
+        )
+    }
+
+    static func summarize(items: [OwnedItem]) -> PortfolioSummary {
+        summarize(items.map {
+            PortfolioLineInput(
+                quantity: $0.quantity,
+                unitMarketPrice: $0.unitMarketPrice,
+                unitCostBasis: $0.unitCostBasis,
+                isGraded: $0.isGraded,
+                customGradedValueOverride: $0.customGradedValueOverride,
+                language: $0.language,
+                category: $0.category
+            )
+        })
+    }
+
+    static func todayDateKey(_ date: Date = Date()) -> String {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: date)
+    }
+
+    private static func round2(_ v: Double) -> Double {
+        (v * 100.0).rounded() / 100.0
+    }
+}

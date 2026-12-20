@@ -1,0 +1,14 @@
+name = "cng-collection-api"
+main = "src/index.ts"
+compatibility_date = "2025-12-01"
+
+# Create the KV namespace once with:
+#   npx wrangler kv namespace create PRICE_CACHE
+# Then paste the returned id below before running `npx wrangler deploy`.
+[[kv_namespaces]]
+binding = "PRICE_CACHE"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+[triggers]
+# Daily at 21:00 UTC (4:00 PM ET) — refreshes cached set indexes and records daily price snapshots.
+crons = ["0 21 * * *"]

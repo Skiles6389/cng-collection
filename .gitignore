@@ -1,0 +1,12 @@
+# Node / Cloudflare Worker
+worker/node_modules/
+worker/.wrangler/
+worker/dist/
+
+# Xcode / macOS
+.DS_Store
+ios/CnGCollection.xcodeproj/
+ios/build/
+ios/DerivedData/
+*.xcuserdata
+*.xcscmblueprint
