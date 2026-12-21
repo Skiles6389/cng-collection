@@ -121,10 +121,13 @@ final class PricingAndGradingTests: XCTestCase {
         XCTAssertEqual(Set(psa), Set(halves + ["10", "Authentic"]))
         XCTAssertFalse(psa.contains("9.5"))
 
-        for company in [GradingCompany.bgs, .cgc, .sgc, .tag] {
+        for company in [GradingCompany.cgc, .sgc, .tag] {
             let values = GradeCatalog.grades(for: company).map(\.value)
-            XCTAssertTrue(Set(halves + ["9.5", "10", "Authentic", "10 Pristine"]).isSubset(of: Set(values)), "\(company)")
+            XCTAssertEqual(Set(values), Set(halves + ["9.5", "10", "Authentic", "10 Pristine"]), "\(company)")
         }
+        // BGS tops out at 10 Pristine (no plain "10").
+        XCTAssertEqual(Set(GradeCatalog.grades(for: .bgs).map(\.value)), Set(halves + ["9.5", "Authentic", "10 Pristine", "10 Black Label"]))
+        XCTAssertEqual(Set(psa), Set(halves + ["10", "Authentic"]))
         XCTAssertTrue(GradeCatalog.grades(for: .bgs).map(\.value).contains("10 Black Label"))
 
         let ace = GradeCatalog.grades(for: .ace).map(\.value)
