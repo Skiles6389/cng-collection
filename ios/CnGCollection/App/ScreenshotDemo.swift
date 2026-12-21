@@ -5,6 +5,7 @@ import SwiftData
 /// `--screenshot-demo` launch argument, which is only passed by the
 /// CnGCollectionUITests screenshot run on CI. Normal user launches never
 /// see sample data or a preconfigured pricing server.
+@MainActor
 enum ScreenshotDemo {
     static let launchArgument = "--screenshot-demo"
     static let apiBaseURLArgument = "--screenshot-api-base-url"
