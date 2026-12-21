@@ -126,8 +126,12 @@ enum TcgDexPricingParser {
         if parsed.marketPrice == nil {
             for block in pricingBlocks {
                 guard let cm = block["cardmarket"] as? [String: Any] else { continue }
-                let eur = positive(cm["trend"]) ?? positive(cm["avg7"]) ?? positive(cm["avg"]) ?? positive(cm["avg30"]) ?? positive(cm["low"])
-                    ?? positive(cm["trend-holo"]) ?? positive(cm["avg7-holo"]) ?? positive(cm["avg-holo"]) ?? positive(cm["avg30-holo"]) ?? positive(cm["low-holo"])
+                let regularKeys = ["trend", "avg7", "avg", "avg30", "low"]
+                let holoKeys = ["trend-holo", "avg7-holo", "avg-holo", "avg30-holo", "low-holo"]
+                var eur: Double? = nil
+                for key in regularKeys + holoKeys {
+                    if let v = positive(cm[key]) { eur = v; break }
+                }
                 guard let eur else { continue }
                 let rate = eurToUsd > 0 ? eurToUsd : fallbackEurToUsd
                 func usd(_ key: String) -> Double? { positive(cm[key]).map { round2($0 * rate) } }
