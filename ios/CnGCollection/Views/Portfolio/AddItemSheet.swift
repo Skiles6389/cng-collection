@@ -9,6 +9,9 @@ struct AddItemSheet: View {
     var initialVariantName: String? = nil
     var initialMarketPrice: Double? = nil
     var initialGrade: GradeOption = .raw
+    var initialGraded: Bool? = nil
+    var initialCompany: GradingCompany? = nil
+    var initialGradeValue: String? = nil
 
     @State private var quantity: Int = 1
     @State private var isGraded: Bool = false
@@ -17,11 +20,50 @@ struct AddItemSheet: View {
     @State private var certNumber: String = ""
     @State private var condition: CardCondition = .nearMint
     @State private var costBasisText: String = ""
-    @State private var customGradedValueText: String = ""
+    @State private var customMarketValueText: String = ""
     @State private var purchaseDate: Date = Date()
     @State private var notes: String = ""
 
-    private let gradeChoices = ["10", "9.5", "9", "8.5", "8", "7", "6", "Pristine 10", "Black Label 10"]
+    @State private var liveRawPrice: Double? = nil
+    @State private var isLoadingPrice: Bool = false
+    @State private var didConfigure: Bool = false
+    @Environment(\.openURL) private var openURL
+
+    private var isSealed: Bool { catalogItem.category == .sealed }
+
+    private var estimatedGradedValue: Double? {
+        guard isGraded, let raw = liveRawPrice, raw > 0 else { return nil }
+        return HoldingValuation.effectiveUnitValue(
+            unitMarketPrice: raw,
+            customMarketValue: nil,
+            isGraded: true,
+            company: gradingCompany,
+            grade: gradeValue
+        )
+    }
+
+    private var customValue: Double? { MoneyParser.parse(customMarketValueText) }
+
+    private var effectiveUnit: Double {
+        HoldingValuation.effectiveUnitValue(
+            unitMarketPrice: liveRawPrice ?? 0,
+            customMarketValue: customValue,
+            isGraded: isGraded,
+            company: gradingCompany,
+            grade: gradeValue
+        )
+    }
+
+    private var ebayURL: URL? {
+        EbaySoldURLBuilder.buildSoldCompsURL(
+            name: catalogItem.name,
+            setName: catalogItem.setName,
+            cardNumber: catalogItem.cardNumber,
+            language: catalogItem.language,
+            category: catalogItem.category,
+            grade: isSealed ? nil : (isGraded ? "\(gradingCompany.rawValue) \(GradeCatalog.canonicalGrade(gradeValue))" : nil)
+        )
+    }
 
     var body: some View {
         NavigationStack {
@@ -50,34 +92,52 @@ struct AddItemSheet: View {
 
                 Section("Quantity & Type") {
                     Stepper("Quantity: \(quantity)", value: $quantity, in: 1...999)
-
-                    if catalogItem.category == .single {
-                        Toggle("Graded Slab", isOn: $isGraded)
-                    }
-
-                    if isGraded {
-                        Picker("Grading Company", selection: $gradingCompany) {
-                            ForEach(GradingCompany.allCases) { company in
-                                Text(company.rawValue).tag(company)
-                            }
-                        }
-                        Picker("Grade", selection: $gradeValue) {
-                            ForEach(gradeChoices, id: \.self) { g in
-                                Text(g).tag(g)
-                            }
-                        }
-                        TextField("Cert # (optional)", text: $certNumber)
-                            .keyboardType(.asciiCapable)
-                    } else {
-                        Picker("Condition", selection: $condition) {
-                            ForEach(CardCondition.allCases) { cond in
-                                Text(cond.rawValue).tag(cond)
-                            }
-                        }
-                    }
+                    GradeSelectionSection(
+                        allowsGrading: !isSealed,
+                        isSealed: isSealed,
+                        isGraded: $isGraded,
+                        company: $gradingCompany,
+                        grade: $gradeValue,
+                        condition: $condition,
+                        certNumber: $certNumber
+                    )
                 }
 
-                Section("Valuation & Cost Basis") {
+                Section {
+                    HStack {
+                        Text("Market Value (per unit)")
+                        Spacer()
+                        TextField("Auto", text: $customMarketValueText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                    }
+
+                    HStack {
+                        Text(isGraded ? "Raw market price" : "Live market price")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if isLoadingPrice {
+                            ProgressView().scaleEffect(0.8)
+                        } else {
+                            Text(liveRawPrice.map { PriceFormatter.usd($0) } ?? "Unavailable")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .font(.subheadline)
+
+                    if isGraded, let est = estimatedGradedValue {
+                        HStack {
+                            Text("Est. \(gradingCompany.rawValue) \(GradeCatalog.canonicalGrade(gradeValue)) value")
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(PriceFormatter.usd(est))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        .font(.subheadline)
+                    }
+
                     HStack {
                         Text("Cost Paid (per unit)")
                         Spacer()
@@ -86,17 +146,32 @@ struct AddItemSheet: View {
                             .multilineTextAlignment(.trailing)
                     }
 
-                    if isGraded {
-                        HStack {
-                            Text("Custom Slab Value")
-                            Spacer()
-                            TextField("Optional USD", text: $customGradedValueText)
-                                .keyboardType(.decimalPad)
-                                .multilineTextAlignment(.trailing)
-                        }
+                    HStack {
+                        Text("Adds to portfolio")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text(PriceFormatter.usd(effectiveUnit * Double(quantity)))
+                            .font(.subheadline.weight(.bold).monospacedDigit())
+                    }
+
+                    Button {
+                        if let url = ebayURL { openURL(url) }
+                    } label: {
+                        Label(
+                            isGraded
+                                ? "View live eBay sold comps (\(gradingCompany.rawValue) \(GradeCatalog.canonicalGrade(gradeValue)))"
+                                : "View live eBay sold comps",
+                            systemImage: "arrow.up.right.square.fill"
+                        )
                     }
 
                     DatePicker("Purchase Date", selection: $purchaseDate, displayedComponents: .date)
+                } header: {
+                    Text("Valuation & Cost Basis")
+                } footer: {
+                    Text(isGraded
+                         ? "Leave Market Value on Auto to use an estimate based on the raw market price (marked Est.). Enter an exact sold comp from eBay to use your own value."
+                         : "Leave Market Value on Auto to track the live market price. Enter your own value to lock it in.")
                 }
 
                 Section("Notes") {
@@ -115,30 +190,52 @@ struct AddItemSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { saveItem() }
                         .bold()
+                        .disabled(isLoadingPrice)
                 }
             }
-            .onAppear {
-                if catalogItem.category == .sealed {
-                    condition = .factorySealed
-                    isGraded = false
-                } else if initialGrade != .raw {
-                    isGraded = true
-                    if initialGrade.rawValue.hasPrefix("PSA") { gradingCompany = .psa }
-                    else if initialGrade.rawValue.hasPrefix("CGC") { gradingCompany = .cgc }
-                    else if initialGrade.rawValue.hasPrefix("BGS") { gradingCompany = .bgs }
-                    gradeValue = initialGrade.rawValue.split(separator: " ").last.map(String.init) ?? "10"
-                }
-                if let mkt = initialMarketPrice ?? catalogItem.marketPrice, costBasisText.isEmpty {
-                    costBasisText = String(format: "%.2f", mkt)
-                }
+            .onAppear(perform: configure)
+            .task { await loadLivePrice() }
+        }
+    }
+
+    private func configure() {
+        guard !didConfigure else { return }
+        didConfigure = true
+        liveRawPrice = [initialMarketPrice, catalogItem.marketPrice].compactMap { $0 }.first(where: { $0 > 0 })
+
+        if isSealed {
+            condition = .factorySealed
+            isGraded = false
+        } else if let initialGraded {
+            isGraded = initialGraded
+            if let initialCompany { gradingCompany = initialCompany }
+            if let initialGradeValue { gradeValue = GradeCatalog.canonicalGrade(initialGradeValue) }
+        } else if initialGrade != .raw {
+            isGraded = true
+            if initialGrade.rawValue.hasPrefix("PSA") { gradingCompany = .psa }
+            else if initialGrade.rawValue.hasPrefix("CGC") { gradingCompany = .cgc }
+            else if initialGrade.rawValue.hasPrefix("BGS") { gradingCompany = .bgs }
+            gradeValue = initialGrade.rawValue.split(separator: " ").last.map(String.init) ?? "10"
+        }
+    }
+
+    private func loadLivePrice() async {
+        if let p = liveRawPrice, p > 0 { return }
+        isLoadingPrice = true
+        defer { isLoadingPrice = false }
+        if let detail = try? await PricingAPIClient.shared.fetchItemDetail(id: catalogItem.id) {
+            let variantPrice = initialVariantName.flatMap { name in
+                detail.variants.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame })?.marketPrice
+            }
+            if let p = [variantPrice, detail.marketPrice].compactMap({ $0 }).first(where: { $0 > 0 }) {
+                liveRawPrice = p
             }
         }
     }
 
     private func saveItem() {
-        let cost = Double(costBasisText.replacingOccurrences(of: "$", with: "")) ?? 0
-        let customSlabVal = Double(customGradedValueText.replacingOccurrences(of: "$", with: ""))
-        let market = initialMarketPrice ?? catalogItem.marketPrice ?? cost
+        let cost = MoneyParser.parse(costBasisText) ?? 0
+        let market = liveRawPrice ?? 0
 
         let owned = OwnedItem(
             catalogId: catalogItem.id,
@@ -149,16 +246,16 @@ struct AddItemSheet: View {
             language: catalogItem.language,
             category: catalogItem.category,
             imageUrl: catalogItem.imageUrl,
-            variantName: initialVariantName ?? catalogItem.variants.first?.name ?? "Normal",
+            variantName: initialVariantName ?? catalogItem.variants.first?.name ?? (isSealed ? "Sealed" : "Normal"),
             quantity: quantity,
             condition: condition,
-            isGraded: isGraded,
-            gradingCompany: isGraded ? gradingCompany : nil,
-            gradeValue: isGraded ? gradeValue : nil,
+            isGraded: isGraded && !isSealed,
+            gradingCompany: isGraded && !isSealed ? gradingCompany : nil,
+            gradeValue: isGraded && !isSealed ? GradeCatalog.canonicalGrade(gradeValue) : nil,
             certNumber: isGraded && !certNumber.isEmpty ? certNumber : nil,
             unitCostBasis: cost,
             unitMarketPrice: market,
-            customGradedValueOverride: isGraded ? customSlabVal : nil,
+            customGradedValueOverride: customValue.flatMap { $0 > 0 ? $0 : nil },
             purchaseDate: purchaseDate,
             notes: notes
         )

@@ -6,7 +6,9 @@ struct ItemDetailView: View {
     @Environment(\.openURL) private var openURL
     @State private var detail: CatalogItemDetail? = nil
     @State private var selectedVariantIndex: Int = 0
-    @State private var selectedGrade: GradeOption = .raw
+    @State private var compsGraded: Bool = false
+    @State private var compsCompany: GradingCompany = .psa
+    @State private var compsGrade: String = "10"
     @State private var isLoadingDetail: Bool = false
     @State private var showAddSheet: Bool = false
 
@@ -35,8 +37,12 @@ struct ItemDetailView: View {
             cardNumber: initialItem.cardNumber,
             language: initialItem.language,
             category: initialItem.category,
-            grade: initialItem.category == .sealed ? nil : selectedGrade.rawValue
+            grade: initialItem.category == .sealed ? nil : compsLabel
         )
+    }
+
+    private var compsLabel: String {
+        compsGraded ? "\(compsCompany.rawValue) \(GradeCatalog.canonicalGrade(compsGrade))" : "Raw"
     }
 
     private var chartPoints: [ChartPoint] {
@@ -87,7 +93,9 @@ struct ItemDetailView: View {
                 catalogItem: detail?.asCatalogItem() ?? initialItem,
                 initialVariantName: selectedVariant?.name,
                 initialMarketPrice: displayMarketPrice,
-                initialGrade: initialItem.category == .sealed ? .raw : selectedGrade
+                initialGraded: initialItem.category == .sealed ? false : compsGraded,
+                initialCompany: compsCompany,
+                initialGradeValue: compsGrade
             )
         }
         .task {
@@ -227,27 +235,7 @@ struct ItemDetailView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(CollectorTheme.textSecondary)
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(GradeOption.allCases) { grade in
-                            Button {
-                                selectedGrade = grade
-                            } label: {
-                                Text(grade.rawValue)
-                                    .font(.caption.weight(.semibold))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous).fill(selectedGrade == grade ? CollectorTheme.accent : Color.clear).overlay(RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous).stroke(selectedGrade == grade ? CollectorTheme.accent : CollectorTheme.border, lineWidth: 1))
-                                    )
-                                    .foregroundStyle(
-                                        selectedGrade == grade ? CollectorTheme.accentInk : CollectorTheme.textSoft
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
+                GradeCompsSelector(isGraded: $compsGraded, company: $compsCompany, grade: $compsGrade)
             }
 
             Button {
@@ -260,7 +248,7 @@ struct ItemDetailView: View {
                     Text(
                         initialItem.category == .sealed
                             ? "View live eBay sold comps (Sealed)"
-                            : "View live eBay sold comps (\(selectedGrade.rawValue))"
+                            : "View live eBay sold comps (\(compsLabel))"
                     )
                     .font(.subheadline.weight(.bold))
                     Spacer()

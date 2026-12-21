@@ -90,14 +90,27 @@ final class OwnedItem {
     }
 
     var gradingCompany: GradingCompany? {
-        gradingCompanyRaw.flatMap { GradingCompany(rawValue: $0) }
+        GradingCompany.parse(gradingCompanyRaw)
+    }
+
+    /// True when the user typed their own market value (e.g. an exact eBay sold comp).
+    var hasCustomMarketValue: Bool {
+        (customGradedValueOverride ?? 0) > 0
+    }
+
+    /// True when the displayed value is a grade-based estimate rather than a live price.
+    var isEstimatedValue: Bool {
+        isGraded && !hasCustomMarketValue && unitMarketPrice > 0
     }
 
     var effectiveUnitValue: Double {
-        if isGraded, let override = customGradedValueOverride, override > 0 {
-            return override
-        }
-        return unitMarketPrice
+        HoldingValuation.effectiveUnitValue(
+            unitMarketPrice: unitMarketPrice,
+            customMarketValue: customGradedValueOverride,
+            isGraded: isGraded,
+            company: gradingCompany,
+            grade: gradeValue
+        )
     }
 
     var totalValue: Double {
@@ -118,10 +131,9 @@ final class OwnedItem {
     }
 
     var gradeDisplayBadge: String? {
-        guard isGraded, let company = gradingCompanyRaw, let grade = gradeValue, !grade.isEmpty else {
-            return nil
-        }
-        return "\(company) \(grade)"
+        guard isGraded, let company = gradingCompanyRaw, !company.isEmpty else { return nil }
+        let grade = GradeCatalog.canonicalGrade(gradeValue)
+        return grade.isEmpty ? company : "\(company) \(grade)"
     }
 }
 
@@ -168,11 +180,58 @@ struct PortfolioLineInput {
     let language: ItemLanguage
     let category: ItemCategory
 
+    let gradingCompany: GradingCompany?
+    let gradeValue: String?
+
+    init(
+        quantity: Int,
+        unitMarketPrice: Double,
+        unitCostBasis: Double,
+        isGraded: Bool,
+        customGradedValueOverride: Double?,
+        language: ItemLanguage,
+        category: ItemCategory,
+        gradingCompany: GradingCompany? = nil,
+        gradeValue: String? = nil
+    ) {
+        self.quantity = quantity
+        self.unitMarketPrice = unitMarketPrice
+        self.unitCostBasis = unitCostBasis
+        self.isGraded = isGraded
+        self.customGradedValueOverride = customGradedValueOverride
+        self.language = language
+        self.category = category
+        self.gradingCompany = gradingCompany
+        self.gradeValue = gradeValue
+    }
+
     var effectiveUnitValue: Double {
-        if isGraded, let override = customGradedValueOverride, override > 0 {
-            return override
+        HoldingValuation.effectiveUnitValue(
+            unitMarketPrice: unitMarketPrice,
+            customMarketValue: customGradedValueOverride,
+            isGraded: isGraded,
+            company: gradingCompany,
+            grade: gradeValue
+        )
+    }
+}
+
+/// Single source of truth for what one unit of a holding is worth.
+enum HoldingValuation {
+    static func effectiveUnitValue(
+        unitMarketPrice: Double,
+        customMarketValue: Double?,
+        isGraded: Bool,
+        company: GradingCompany?,
+        grade: String?
+    ) -> Double {
+        if let custom = customMarketValue, custom > 0 {
+            return custom
         }
-        return unitMarketPrice
+        let raw = max(0, unitMarketPrice)
+        guard isGraded, raw > 0 else { return raw }
+        let mult = GradeCatalog.estimatedMultiplier(company: company, grade: grade)
+        return (raw * mult * 100).rounded() / 100
     }
 }
 
@@ -242,7 +301,9 @@ enum PortfolioMath {
                 isGraded: $0.isGraded,
                 customGradedValueOverride: $0.customGradedValueOverride,
                 language: $0.language,
-                category: $0.category
+                category: $0.category,
+                gradingCompany: $0.gradingCompany,
+                gradeValue: $0.gradeValue
             )
         })
     }

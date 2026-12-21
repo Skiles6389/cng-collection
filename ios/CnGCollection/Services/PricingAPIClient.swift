@@ -83,7 +83,55 @@ final class PricingAPIClient {
             }
         }
 
-        return try await searchTcgDexFallback(query: trimmed, type: type, limit: limit)
+        if type == .sealed {
+            return await TcgcsvClient.shared.searchSealed(query: trimmed, limit: limit)
+        }
+        let fallback = try await searchTcgDexFallback(query: trimmed, type: type, limit: limit)
+        return await Self.enrichMissingPrices(fallback)
+    }
+
+    /// TCGdex search results are brief (no prices). Fill in live market prices by
+    /// fetching each card's detail (bounded concurrency) so Search, Scan and Movers show real numbers.
+    static func enrichMissingPrices(_ items: [CatalogItem]) async -> [CatalogItem] {
+        let targets = items.enumerated().filter { $0.element.marketPrice == nil && $0.element.id.hasPrefix("tcgdex-") }
+        guard !targets.isEmpty else { return items }
+        var out = items
+        await withTaskGroup(of: (Int, CatalogItemDetail?).self) { group in
+            var iterator = targets.makeIterator()
+            var inFlight = 0
+            func addNext() {
+                guard let (idx, item) = iterator.next() else { return }
+                inFlight += 1
+                group.addTask {
+                    let detail = try? await PricingAPIClient.shared.fetchItemDetail(id: item.id)
+                    return (idx, detail ?? nil)
+                }
+            }
+            for _ in 0..<6 { addNext() }
+            while inFlight > 0, let (idx, detail) = await group.next() {
+                inFlight -= 1
+                if let detail, let price = detail.marketPrice, price > 0 {
+                    let base = out[idx]
+                    out[idx] = CatalogItem(
+                        id: base.id,
+                        name: detail.name.isEmpty ? base.name : detail.name,
+                        setName: detail.setName.isEmpty ? base.setName : detail.setName,
+                        setCode: detail.setCode.isEmpty ? base.setCode : detail.setCode,
+                        cardNumber: base.cardNumber ?? detail.cardNumber,
+                        language: base.language,
+                        category: base.category,
+                        imageUrl: base.imageUrl ?? detail.imageUrl,
+                        marketPrice: price,
+                        variants: detail.variants,
+                        source: base.source,
+                        updatedAt: detail.updatedAt,
+                        ebayQuery: base.ebayQuery
+                    )
+                }
+                addNext()
+            }
+        }
+        return out
     }
 
     func fetchItemDetail(id: String) async throws -> CatalogItemDetail? {
@@ -96,6 +144,10 @@ final class PricingAPIClient {
             } catch {
                 // Fall through to TCGdex fallback if applicable
             }
+        }
+
+        if id.hasPrefix("tcgcsv-") {
+            return await TcgcsvClient.shared.sealedDetail(id: id)
         }
 
         if id.hasPrefix("tcgdex-") {
@@ -193,7 +245,31 @@ final class PricingAPIClient {
             return nil
         }
         let data = try await fetchData(url: url)
-        return try Self.decodeTcgDexDetail(data, language: language)
+        let rate = await FXRateProvider.shared.eurToUsd()
+        var detail = try Self.decodeTcgDexDetail(data, language: language, eurToUsd: rate)
+
+        // Prefer TCGplayer USD from tcgcsv when TCGdex has no USD price (typical for Japanese cards)
+        // or no price at all.
+        let parsed = Self.parseTcgDexPricing(data, eurToUsd: rate)
+        let needsUsd = (detail.marketPrice ?? 0) <= 0 || parsed?.usedCardmarketFallback == true
+        if needsUsd, let parsed {
+            let variants = await TcgcsvClient.shared.cardVariants(
+                language: language,
+                productIds: parsed.tcgplayerProductIds,
+                setId: parsed.setId,
+                setName: parsed.setName,
+                localId: parsed.localId ?? detail.cardNumber
+            )
+            if let best = variants.compactMap({ $0.marketPrice }).first(where: { $0 > 0 }) {
+                detail = detail.replacingPrices(marketPrice: best, variants: variants, source: "tcgcsv")
+            }
+        }
+        return detail
+    }
+
+    static func parseTcgDexPricing(_ data: Data, eurToUsd: Double = TcgDexPricingParser.fallbackEurToUsd) -> TcgDexPricingParser.Parsed? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return TcgDexPricingParser.parse(root, eurToUsd: eurToUsd)
     }
 
     // MARK: - Pure Decoding Helpers (Unit Tested)
@@ -240,8 +316,9 @@ final class PricingAPIClient {
         }
     }
 
-    static func decodeTcgDexDetail(_ data: Data, language: ItemLanguage) throws -> CatalogItemDetail {
+    static func decodeTcgDexDetail(_ data: Data, language: ItemLanguage, eurToUsd: Double = TcgDexPricingParser.fallbackEurToUsd) throws -> CatalogItemDetail {
         let dto = try JSONDecoder().decode(TcgDexDetailDTO.self, from: data)
+        let pricing = parseTcgDexPricing(data, eurToUsd: eurToUsd)
         let setCode = (dto.set?.id ?? dto.id.split(separator: "-").first.map(String.init) ?? "").uppercased()
         let setName = dto.set?.name ?? setCode
         let imageUrl = dto.image.map { "\($0)/high.webp" }
@@ -254,9 +331,9 @@ final class PricingAPIClient {
             language: language,
             category: .single,
             imageUrl: imageUrl,
-            marketPrice: nil,
-            variants: [],
-            source: "tcgdex",
+            marketPrice: pricing?.marketPrice,
+            variants: pricing?.variants ?? [],
+            source: (pricing?.usedCardmarketFallback ?? false) ? "tcgdex-cardmarket" : "tcgdex",
             updatedAt: ISO8601DateFormatter().string(from: Date()),
             ebayQuery: EbaySoldURLBuilder.buildQuery(
                 name: dto.name,

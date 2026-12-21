@@ -12,6 +12,8 @@ struct PortfolioView: View {
     @State private var searchText: String = ""
     @State private var isRefreshing: Bool = false
     @State private var showSettings: Bool = false
+    @State private var editingItem: OwnedItem? = nil
+    @State private var didAutoRefresh: Bool = false
 
     private var summary: PortfolioSummary {
         PortfolioMath.summarize(items: items)
@@ -71,7 +73,12 @@ struct PortfolioView: View {
                     } else {
                         LazyVStack(spacing: 10) {
                             ForEach(filteredItems) { item in
-                                ownedItemRow(item)
+                                Button {
+                                    editingItem = item
+                                } label: {
+                                    ownedItemRow(item)
+                                }
+                                .buttonStyle(.plain)
                                     .contextMenu {
                                         Button(role: .destructive) {
                                             deleteItem(item)
@@ -121,6 +128,25 @@ struct PortfolioView: View {
             .sheet(isPresented: $showSettings) {
                 SettingsView()
             }
+            .sheet(item: $editingItem) { item in
+                EditHoldingSheet(item: item) {
+                    recordTodaySnapshotIfNeeded()
+                }
+            }
+            .onChange(of: items.count) { _, _ in
+                recordTodaySnapshotIfNeeded()
+            }
+            .onChange(of: summary.totalValue) { _, _ in
+                recordTodaySnapshotIfNeeded()
+            }
+            .task {
+                // Backfill live prices for holdings saved at $0.00 by Build 1.
+                guard !didAutoRefresh else { return }
+                didAutoRefresh = true
+                if items.contains(where: { $0.unitMarketPrice <= 0 }) {
+                    await refreshAllPrices(onlyMissing: true)
+                }
+            }
             .onAppear {
                 if let saved = PortfolioSortOption(rawValue: defaultSortRaw) {
                     sortOption = saved
@@ -143,7 +169,7 @@ struct PortfolioView: View {
                         .foregroundStyle(CollectorTheme.textPrimary)
                 }
                 Spacer()
-                Text("\(summary.totalUnits) items")
+                Text("\(summary.totalUnits) \(summary.totalUnits == 1 ? "item" : "items")")
                     .font(.caption.weight(.semibold))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
@@ -220,7 +246,7 @@ struct PortfolioView: View {
             }
 
             HStack {
-                Text("\(filteredItems.count) holdings")
+                Text("\(filteredItems.count) \(filteredItems.count == 1 ? "holding" : "holdings")")
                     .font(.caption)
                     .foregroundStyle(CollectorTheme.textSecondary)
                 Spacer()
@@ -308,9 +334,19 @@ struct PortfolioView: View {
             Spacer()
 
             VStack(alignment: .trailing, spacing: 4) {
-                Text(PriceFormatter.usd(item.totalValue))
-                    .font(.subheadline.weight(.bold).monospacedDigit())
-                    .foregroundStyle(CollectorTheme.textPrimary)
+                HStack(spacing: 4) {
+                    if item.isEstimatedValue {
+                        Text("EST.")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .overlay(RoundedRectangle(cornerRadius: 3).stroke(CollectorTheme.borderStrong, lineWidth: 1))
+                            .foregroundStyle(CollectorTheme.textSecondary)
+                    }
+                    Text(PriceFormatter.usd(item.totalValue))
+                        .font(.subheadline.weight(.bold).monospacedDigit())
+                        .foregroundStyle(CollectorTheme.textPrimary)
+                }
 
                 let gain = item.unrealizedGain
                 Text("\(PriceFormatter.signedUSD(gain)) (\(PriceFormatter.signedPercent(item.unrealizedGainPercent)))")
@@ -347,17 +383,25 @@ struct PortfolioView: View {
         try? modelContext.save()
     }
 
-    private func refreshAllPrices() async {
+    private func refreshAllPrices(onlyMissing: Bool = false) async {
         isRefreshing = true
         defer { isRefreshing = false }
 
         for item in items {
-            if let detail = try? await PricingAPIClient.shared.fetchItemDetail(id: item.catalogId),
-               let mkt = detail.marketPrice, mkt > 0 {
+            if onlyMissing && item.unitMarketPrice > 0 { continue }
+            guard let detail = try? await PricingAPIClient.shared.fetchItemDetail(id: item.catalogId) else { continue }
+            // Prefer the price of the exact variant the holding was added with.
+            let variantPrice = detail.variants.first(where: {
+                $0.name.caseInsensitiveCompare(item.variantName) == .orderedSame
+            })?.marketPrice
+            if let mkt = [variantPrice, detail.marketPrice].compactMap({ $0 }).first(where: { $0 > 0 }) {
+                // Only the live raw market price is updated; a custom market value the user
+                // entered (customGradedValueOverride) is always preserved.
                 item.unitMarketPrice = mkt
                 item.lastPriceSyncAt = Date()
             }
         }
+        try? modelContext.save()
         recordTodaySnapshotIfNeeded()
     }
 }

@@ -52,6 +52,16 @@ struct PriceHistoryChartView: View {
         })
     }
 
+    private var spansSingleDay: Bool {
+        guard let first = filteredPoints.first?.date, let last = filteredPoints.last?.date else { return false }
+        return Calendar.current.isDate(first, inSameDayAs: last)
+    }
+
+    private var singleDayMidpoint: Date {
+        guard let first = filteredPoints.first?.date, let last = filteredPoints.last?.date else { return Date() }
+        return first.addingTimeInterval(last.timeIntervalSince(first) / 2)
+    }
+
     private var trendColor: Color {
         guard let first = filteredPoints.first?.value,
               let last = filteredPoints.last?.value else {
@@ -170,10 +180,20 @@ struct PriceHistoryChartView: View {
                     }
                 }
                 .chartXAxis {
-                    AxisMarks(values: .automatic(desiredCount: 4)) { _ in
-                        AxisValueLabel(format: .dateTime.month(.abbreviated).day())
-                            .font(.caption2)
-                            .foregroundStyle(CollectorTheme.textSecondary)
+                    if spansSingleDay {
+                        // All points fall on one calendar day: show that date once, centered,
+                        // instead of repeating "Dec 21" at every automatic tick.
+                        AxisMarks(values: [singleDayMidpoint]) { _ in
+                            AxisValueLabel(format: .dateTime.month(.abbreviated).day(), centered: true)
+                                .font(.caption2)
+                                .foregroundStyle(CollectorTheme.textSecondary)
+                        }
+                    } else {
+                        AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                            AxisValueLabel(format: .dateTime.month(.abbreviated).day())
+                                .font(.caption2)
+                                .foregroundStyle(CollectorTheme.textSecondary)
+                        }
                     }
                 }
                 .frame(height: 160)

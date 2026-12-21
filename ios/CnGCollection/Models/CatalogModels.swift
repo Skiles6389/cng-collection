@@ -64,16 +64,6 @@ enum GradeOption: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-enum GradingCompany: String, Codable, CaseIterable, Identifiable {
-    case psa = "PSA"
-    case cgc = "CGC"
-    case bgs = "BGS"
-    case sgc = "SGC"
-    case tag = "TAG"
-
-    var id: String { rawValue }
-}
-
 enum CardCondition: String, Codable, CaseIterable, Identifiable {
     case nearMint = "NM"
     case lightlyPlayed = "LP"
@@ -141,6 +131,26 @@ struct CatalogItemDetail: Codable, Hashable, Identifiable {
     let ebayQuery: String
     let rarity: String?
     let priceHistory: [PriceHistoryPoint]
+
+    func replacingPrices(marketPrice: Double?, variants: [PriceVariant], source: String) -> CatalogItemDetail {
+        CatalogItemDetail(
+            id: id,
+            name: name,
+            setName: setName,
+            setCode: setCode,
+            cardNumber: cardNumber,
+            language: language,
+            category: category,
+            imageUrl: imageUrl,
+            marketPrice: marketPrice,
+            variants: variants,
+            source: source,
+            updatedAt: updatedAt,
+            ebayQuery: ebayQuery,
+            rarity: rarity,
+            priceHistory: priceHistory
+        )
+    }
 
     func asCatalogItem() -> CatalogItem {
         CatalogItem(
