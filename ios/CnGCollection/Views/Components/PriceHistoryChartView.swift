@@ -27,6 +27,80 @@ struct ChartPoint: Identifiable {
     let value: Double
 }
 
+/// Pure date-window math for the timeframe buttons (unit tested).
+enum ChartWindow {
+    static let day: TimeInterval = 86_400
+
+    /// The x-axis window for a timeframe, always ending at now.
+    /// All starts at the earliest point, but never spans less than 7 days so the
+    /// axis can't collapse onto a single day with repeated date labels.
+    static func domain(for range: ChartTimeRange, points: [ChartPoint], now: Date = Date()) -> ClosedRange<Date> {
+        let end = now
+        let start: Date
+        if let days = range.daysLimit {
+            start = end.addingTimeInterval(-Double(days) * day)
+        } else {
+            let earliest = points.map(\.date).min() ?? end
+            let minStart = end.addingTimeInterval(-7 * day)
+            start = min(earliest, minStart)
+        }
+        return start...end
+    }
+
+    /// Evenly spaced tick dates across the window (inclusive of both ends).
+    static func ticks(for range: ChartTimeRange, domain: ClosedRange<Date>, calendar: Calendar = .current) -> [Date] {
+        let start = domain.lowerBound
+        let end = domain.upperBound
+        let span = end.timeIntervalSince(start)
+        guard span > 0 else { return [end] }
+
+        if range == .y1 || (range == .all && span > 180 * day) {
+            let months = max(1, Int((span / (30.44 * day)).rounded()))
+            let step = max(1, Int((Double(months) / 4.0).rounded()))
+            var result: [Date] = []
+            var cursor = calendar.date(from: calendar.dateComponents([.year, .month], from: end)) ?? end
+            while cursor >= start {
+                result.append(cursor)
+                guard let prev = calendar.date(byAdding: .month, value: -step, to: cursor) else { break }
+                cursor = prev
+            }
+            return result.reversed()
+        }
+
+        let count = 4
+        return (0..<count).map { i in
+            start.addingTimeInterval(span * Double(i) / Double(count - 1))
+        }
+    }
+
+    static func tickLabel(_ date: Date, range: ChartTimeRange, domain: ClosedRange<Date>, calendar: Calendar = .current) -> String {
+        let span = domain.upperBound.timeIntervalSince(domain.lowerBound)
+        let f = DateFormatter()
+        f.calendar = calendar
+        f.locale = Locale(identifier: "en_US_POSIX")
+        if range == .y1 || (range == .all && span > 180 * day) {
+            let startMonth = calendar.component(.month, from: domain.lowerBound)
+            let m = calendar.component(.month, from: date)
+            f.dateFormat = (m == startMonth || m == 1) ? "MMM ''yy" : "MMM"
+        } else {
+            f.dateFormat = "MMM d"
+        }
+        return f.string(from: date)
+    }
+
+    /// One point per calendar day (the latest snapshot that day), restricted to the window.
+    /// This removes misleading intra-day swings, e.g. a $0.00 snapshot taken before prices loaded.
+    static func plotPoints(_ points: [ChartPoint], domain: ClosedRange<Date>, calendar: Calendar = .current) -> [ChartPoint] {
+        var latestByDay: [Date: ChartPoint] = [:]
+        for pt in points.sorted(by: { $0.date < $1.date }) {
+            latestByDay[calendar.startOfDay(for: pt.date)] = pt
+        }
+        return latestByDay.values
+            .filter { $0.date >= domain.lowerBound && $0.date <= domain.upperBound.addingTimeInterval(day) }
+            .sorted { $0.date < $1.date }
+    }
+}
+
 struct PriceHistoryChartView: View {
     let title: String
     let points: [ChartPoint]
@@ -35,39 +109,46 @@ struct PriceHistoryChartView: View {
     @State private var selectedRange: ChartTimeRange = .d30
     @State private var selectedDate: Date? = nil
 
-    private var filteredPoints: [ChartPoint] {
-        let sorted = points.sorted { $0.date < $1.date }
-        guard let days = selectedRange.daysLimit,
-              let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: Date()) else {
-            return sorted
-        }
-        let within = sorted.filter { $0.date >= cutoff }
-        return within.count >= 2 ? within : sorted
+    private var domain: ClosedRange<Date> {
+        ChartWindow.domain(for: selectedRange, points: points)
+    }
+
+    private var plottedPoints: [ChartPoint] {
+        ChartWindow.plotPoints(points, domain: domain)
+    }
+
+    private var tickDates: [Date] {
+        ChartWindow.ticks(for: selectedRange, domain: domain)
     }
 
     private var selectedPoint: ChartPoint? {
         guard let selectedDate else { return nil }
-        return filteredPoints.min(by: {
+        return plottedPoints.min(by: {
             abs($0.date.timeIntervalSince(selectedDate)) < abs($1.date.timeIntervalSince(selectedDate))
         })
     }
 
-    private var spansSingleDay: Bool {
-        guard let first = filteredPoints.first?.date, let last = filteredPoints.last?.date else { return false }
-        return Calendar.current.isDate(first, inSameDayAs: last)
-    }
-
-    private var singleDayMidpoint: Date {
-        guard let first = filteredPoints.first?.date, let last = filteredPoints.last?.date else { return Date() }
-        return first.addingTimeInterval(last.timeIntervalSince(first) / 2)
-    }
-
     private var trendColor: Color {
-        guard let first = filteredPoints.first?.value,
-              let last = filteredPoints.last?.value else {
+        guard let first = plottedPoints.first?.value,
+              let last = plottedPoints.last?.value else {
             return CollectorTheme.emerald
         }
         return last >= first ? CollectorTheme.emerald : CollectorTheme.crimson
+    }
+
+    /// Carry the last known value before the window forward to the window start,
+    /// so the line spans the selected timeframe instead of floating at the right edge.
+    private var linePoints: [ChartPoint] {
+        var pts = plottedPoints
+        guard let first = pts.first else { return pts }
+        if first.date > domain.lowerBound,
+           let prior = points.filter({ $0.date < first.date }).max(by: { $0.date < $1.date }) {
+            pts.insert(ChartPoint(id: "carry-" + prior.id, date: domain.lowerBound, value: prior.value), at: 0)
+        }
+        if let last = pts.last, last.date < domain.upperBound {
+            pts.append(ChartPoint(id: "now-" + last.id, date: domain.upperBound, value: last.value))
+        }
+        return pts
     }
 
     var body: some View {
@@ -94,6 +175,7 @@ struct PriceHistoryChartView: View {
                     ForEach(ChartTimeRange.allCases) { range in
                         Button {
                             selectedRange = range
+                            selectedDate = nil
                         } label: {
                             Text(range.rawValue)
                                 .font(.caption2.weight(.semibold))
@@ -115,12 +197,12 @@ struct PriceHistoryChartView: View {
                 }
             }
 
-            if filteredPoints.count < 2 {
+            if plottedPoints.isEmpty {
                 VStack(spacing: 6) {
                     Image(systemName: "chart.xyaxis.line")
                         .font(.title3)
                         .foregroundStyle(CollectorTheme.textSecondary)
-                    Text(emptyMessage)
+                    Text(points.isEmpty ? emptyMessage : "No data points in this timeframe.")
                         .font(.caption)
                         .foregroundStyle(CollectorTheme.textSecondary)
                         .multilineTextAlignment(.center)
@@ -132,40 +214,46 @@ struct PriceHistoryChartView: View {
                         .fill(CollectorTheme.background.opacity(0.5))
                 )
             } else {
-                Chart(filteredPoints) { pt in
-                    AreaMark(
-                        x: .value("Date", pt.date),
-                        y: .value("Value", pt.value)
-                    )
-                    .foregroundStyle(
-                        LinearGradient(
-                            colors: [trendColor.opacity(0.32), trendColor.opacity(0.0)],
-                            startPoint: .top,
-                            endPoint: .bottom
+                Chart {
+                    ForEach(linePoints) { pt in
+                        AreaMark(
+                            x: .value("Date", pt.date),
+                            y: .value("Value", pt.value)
                         )
-                    )
-                    .interpolationMethod(.catmullRom)
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [trendColor.opacity(0.32), trendColor.opacity(0.0)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .interpolationMethod(.linear)
 
-                    LineMark(
-                        x: .value("Date", pt.date),
-                        y: .value("Value", pt.value)
-                    )
-                    .foregroundStyle(trendColor)
-                    .lineStyle(StrokeStyle(lineWidth: 2.5))
-                    .interpolationMethod(.catmullRom)
+                        LineMark(
+                            x: .value("Date", pt.date),
+                            y: .value("Value", pt.value)
+                        )
+                        .foregroundStyle(trendColor)
+                        .lineStyle(StrokeStyle(lineWidth: 2.5))
+                        .interpolationMethod(.linear)
+                    }
 
-                    if let active = selectedPoint, active.id == pt.id {
+                    ForEach(plottedPoints) { pt in
+                        PointMark(
+                            x: .value("Date", pt.date),
+                            y: .value("Value", pt.value)
+                        )
+                        .foregroundStyle(trendColor)
+                        .symbolSize(plottedPoints.count == 1 ? 50 : 24)
+                    }
+
+                    if let active = selectedPoint {
                         RuleMark(x: .value("Selected", active.date))
                             .foregroundStyle(CollectorTheme.textSecondary.opacity(0.5))
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [4]))
-                        PointMark(
-                            x: .value("Date", active.date),
-                            y: .value("Value", active.value)
-                        )
-                        .foregroundStyle(trendColor)
-                        .symbolSize(60)
                     }
                 }
+                .chartXScale(domain: domain)
                 .chartXSelection(value: $selectedDate)
                 .chartYAxis {
                     AxisMarks(position: .leading) { val in
@@ -180,26 +268,30 @@ struct PriceHistoryChartView: View {
                     }
                 }
                 .chartXAxis {
-                    if spansSingleDay {
-                        // All points fall on one calendar day: show that date once, centered,
-                        // instead of repeating "Dec 21" at every automatic tick.
-                        AxisMarks(values: [singleDayMidpoint]) { _ in
-                            AxisValueLabel(format: .dateTime.month(.abbreviated).day(), centered: true)
-                                .font(.caption2)
-                                .foregroundStyle(CollectorTheme.textSecondary)
-                        }
-                    } else {
-                        AxisMarks(values: .automatic(desiredCount: 4)) { _ in
-                            AxisValueLabel(format: .dateTime.month(.abbreviated).day())
-                                .font(.caption2)
-                                .foregroundStyle(CollectorTheme.textSecondary)
+                    AxisMarks(values: tickDates) { val in
+                        AxisGridLine().foregroundStyle(CollectorTheme.border.opacity(0.5))
+                        AxisValueLabel(anchor: tickAnchor(for: val.as(Date.self))) {
+                            if let d = val.as(Date.self) {
+                                Text(ChartWindow.tickLabel(d, range: selectedRange, domain: domain))
+                                    .font(.caption2)
+                                    .foregroundStyle(CollectorTheme.textSecondary)
+                                    .fixedSize()
+                            }
                         }
                     }
                 }
-                .frame(height: 160)
+                .frame(height: 170)
+                .animation(.easeInOut(duration: 0.2), value: selectedRange)
             }
         }
         .padding(14)
         .collectorCard()
+    }
+
+    private func tickAnchor(for date: Date?) -> UnitPoint? {
+        guard let date else { return nil }
+        if date == tickDates.first { return .topLeading }
+        if date == tickDates.last { return .topTrailing }
+        return nil
     }
 }

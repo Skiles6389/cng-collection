@@ -9,6 +9,7 @@ struct ItemDetailView: View {
     @State private var compsGraded: Bool = false
     @State private var compsCompany: GradingCompany = .psa
     @State private var compsGrade: String = "10"
+    @State private var rawCondition: CardCondition = .nearMint
     @State private var isLoadingDetail: Bool = false
     @State private var showAddSheet: Bool = false
 
@@ -22,8 +23,29 @@ struct ItemDetailView: View {
         return activeVariants[selectedVariantIndex]
     }
 
-    private var displayMarketPrice: Double? {
+    /// Live Near Mint market price for the selected variant.
+    private var nearMintMarketPrice: Double? {
         selectedVariant?.marketPrice ?? detail?.marketPrice ?? initialItem.marketPrice
+    }
+
+    private var showsConditionEstimate: Bool {
+        initialItem.category == .single && !compsGraded && HoldingValuation.conditionMultiplier(rawCondition) != 1.0
+    }
+
+    /// Market price adjusted for the chosen raw condition (LP/MP/HP/DMG are estimates from NM).
+    private var displayMarketPrice: Double? {
+        guard let nm = nearMintMarketPrice else { return nil }
+        guard showsConditionEstimate else { return nm }
+        return HoldingValuation.effectiveUnitValue(
+            unitMarketPrice: nm, customMarketValue: nil, isGraded: false,
+            company: nil, grade: nil, condition: rawCondition
+        )
+    }
+
+    private func scaled(_ value: Double?) -> Double? {
+        guard let value else { return nil }
+        guard showsConditionEstimate else { return value }
+        return (value * HoldingValuation.conditionMultiplier(rawCondition) * 100).rounded() / 100
     }
 
     private var displaySetName: String {
@@ -37,7 +59,7 @@ struct ItemDetailView: View {
             cardNumber: initialItem.cardNumber,
             language: initialItem.language,
             category: initialItem.category,
-            grade: initialItem.category == .sealed ? nil : compsLabel
+            grade: initialItem.category == .sealed ? nil : (compsGraded ? compsLabel : (rawCondition == .nearMint ? "Raw" : rawCondition.displayName))
         )
     }
 
@@ -92,7 +114,8 @@ struct ItemDetailView: View {
             AddItemSheet(
                 catalogItem: detail?.asCatalogItem() ?? initialItem,
                 initialVariantName: selectedVariant?.name,
-                initialMarketPrice: displayMarketPrice,
+                initialMarketPrice: nearMintMarketPrice,
+                initialCondition: initialItem.category == .single && !compsGraded ? rawCondition : nil,
                 initialGraded: initialItem.category == .sealed ? false : compsGraded,
                 initialCompany: compsCompany,
                 initialGradeValue: compsGrade
@@ -199,10 +222,16 @@ struct ItemDetailView: View {
             }
 
             HStack(spacing: 10) {
-                priceStatBox(title: "MARKET", value: displayMarketPrice, accent: CollectorTheme.success)
-                priceStatBox(title: "LOW", value: selectedVariant?.lowPrice, accent: CollectorTheme.textPrimary)
-                priceStatBox(title: "MID", value: selectedVariant?.midPrice, accent: CollectorTheme.textPrimary)
-                priceStatBox(title: "HIGH", value: selectedVariant?.highPrice, accent: CollectorTheme.textSoft)
+                priceStatBox(title: showsConditionEstimate ? "MARKET · EST. \(rawCondition.rawValue)" : "MARKET", value: displayMarketPrice, accent: CollectorTheme.success)
+                priceStatBox(title: "LOW", value: scaled(selectedVariant?.lowPrice), accent: CollectorTheme.textPrimary)
+                priceStatBox(title: "MID", value: scaled(selectedVariant?.midPrice), accent: CollectorTheme.textPrimary)
+                priceStatBox(title: "HIGH", value: scaled(selectedVariant?.highPrice), accent: CollectorTheme.textSoft)
+            }
+
+            if showsConditionEstimate, let nm = nearMintMarketPrice {
+                Text("Near Mint market \(PriceFormatter.usd(nm)) × \(String(format: "%.2f", HoldingValuation.conditionMultiplier(rawCondition))) = estimated \(rawCondition.displayName) value.")
+                    .font(.caption2)
+                    .foregroundStyle(CollectorTheme.textSecondary)
             }
         }
         .padding(14)
@@ -236,6 +265,37 @@ struct ItemDetailView: View {
                     .foregroundStyle(CollectorTheme.textSecondary)
 
                 GradeCompsSelector(isGraded: $compsGraded, company: $compsCompany, grade: $compsGrade)
+
+                if !compsGraded {
+                    Text("Raw Condition")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(CollectorTheme.textSecondary)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(CardCondition.rawCardConditions) { cond in
+                                Button {
+                                    rawCondition = cond
+                                } label: {
+                                    Text(cond.rawValue)
+                                        .font(.caption.weight(.semibold))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous)
+                                                .fill(rawCondition == cond ? CollectorTheme.accent : Color.clear)
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous)
+                                                        .stroke(rawCondition == cond ? CollectorTheme.accent : CollectorTheme.border, lineWidth: 1)
+                                                )
+                                        )
+                                        .foregroundStyle(rawCondition == cond ? Color.black : CollectorTheme.textSoft)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(cond.displayName)
+                            }
+                        }
+                    }
+                }
             }
 
             Button {

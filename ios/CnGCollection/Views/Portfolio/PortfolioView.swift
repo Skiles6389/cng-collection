@@ -323,10 +323,11 @@ struct PortfolioView: View {
                 HStack(spacing: 5) {
                     BadgePill(text: "×\(item.quantity)", color: CollectorTheme.textSecondary)
                     BadgePill(text: item.language.label, color: item.language == .japanese ? CollectorTheme.gold : CollectorTheme.emerald)
-                    if let gradeBadge = item.gradeDisplayBadge {
-                        BadgePill(text: gradeBadge, color: CollectorTheme.gold)
-                    } else if item.category == .sealed {
-                        BadgePill(text: "Sealed", color: .blue)
+                    if let badge = item.statusBadge {
+                        BadgePill(
+                            text: badge,
+                            color: item.isGraded ? CollectorTheme.gold : (item.category == .sealed ? .blue : CollectorTheme.textPrimary)
+                        )
                     }
                 }
             }

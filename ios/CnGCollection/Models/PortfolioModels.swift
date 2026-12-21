@@ -93,14 +93,28 @@ final class OwnedItem {
         GradingCompany.parse(gradingCompanyRaw)
     }
 
+    var condition: CardCondition {
+        CardCondition(rawValue: conditionRaw) ?? .nearMint
+    }
+
+    /// Badge for the holding row: "PSA 6" for slabs, "LP" etc. for raw singles, "Sealed" for sealed.
+    var statusBadge: String? {
+        if let grade = gradeDisplayBadge { return grade }
+        if category == .sealed { return "Sealed" }
+        return condition == .factorySealed ? "NM" : condition.rawValue
+    }
+
     /// True when the user typed their own market value (e.g. an exact eBay sold comp).
     var hasCustomMarketValue: Bool {
         (customGradedValueOverride ?? 0) > 0
     }
 
-    /// True when the displayed value is a grade-based estimate rather than a live price.
+    /// True when the displayed value is an estimate (grade-based, or a played/damaged
+    /// condition multiplier) rather than a live price or a user-entered value.
     var isEstimatedValue: Bool {
-        isGraded && !hasCustomMarketValue && unitMarketPrice > 0
+        guard !hasCustomMarketValue, unitMarketPrice > 0 else { return false }
+        if isGraded { return true }
+        return category == .single && HoldingValuation.conditionMultiplier(condition) != 1.0
     }
 
     var effectiveUnitValue: Double {
@@ -109,7 +123,8 @@ final class OwnedItem {
             customMarketValue: customGradedValueOverride,
             isGraded: isGraded,
             company: gradingCompany,
-            grade: gradeValue
+            grade: gradeValue,
+            condition: condition
         )
     }
 
@@ -182,6 +197,7 @@ struct PortfolioLineInput {
 
     let gradingCompany: GradingCompany?
     let gradeValue: String?
+    let condition: CardCondition
 
     init(
         quantity: Int,
@@ -192,7 +208,8 @@ struct PortfolioLineInput {
         language: ItemLanguage,
         category: ItemCategory,
         gradingCompany: GradingCompany? = nil,
-        gradeValue: String? = nil
+        gradeValue: String? = nil,
+        condition: CardCondition = .nearMint
     ) {
         self.quantity = quantity
         self.unitMarketPrice = unitMarketPrice
@@ -203,6 +220,7 @@ struct PortfolioLineInput {
         self.category = category
         self.gradingCompany = gradingCompany
         self.gradeValue = gradeValue
+        self.condition = condition
     }
 
     var effectiveUnitValue: Double {
@@ -211,7 +229,8 @@ struct PortfolioLineInput {
             customMarketValue: customGradedValueOverride,
             isGraded: isGraded,
             company: gradingCompany,
-            grade: gradeValue
+            grade: gradeValue,
+            condition: condition
         )
     }
 }
@@ -223,15 +242,32 @@ enum HoldingValuation {
         customMarketValue: Double?,
         isGraded: Bool,
         company: GradingCompany?,
-        grade: String?
+        grade: String?,
+        condition: CardCondition = .nearMint
     ) -> Double {
         if let custom = customMarketValue, custom > 0 {
             return custom
         }
         let raw = max(0, unitMarketPrice)
-        guard isGraded, raw > 0 else { return raw }
-        let mult = GradeCatalog.estimatedMultiplier(company: company, grade: grade)
+        if isGraded {
+            guard raw > 0 else { return raw }
+            let mult = GradeCatalog.estimatedMultiplier(company: company, grade: grade)
+            return (raw * mult * 100).rounded() / 100
+        }
+        let mult = conditionMultiplier(condition)
+        if mult == 1.0 { return raw }
         return (raw * mult * 100).rounded() / 100
+    }
+
+    /// Raw singles: live market prices are Near Mint. Played conditions are estimated from NM.
+    static func conditionMultiplier(_ condition: CardCondition) -> Double {
+        switch condition {
+        case .nearMint, .factorySealed: return 1.0
+        case .lightlyPlayed: return 0.82
+        case .moderatelyPlayed: return 0.62
+        case .heavilyPlayed: return 0.42
+        case .damaged: return 0.25
+        }
     }
 }
 
@@ -303,7 +339,8 @@ enum PortfolioMath {
                 language: $0.language,
                 category: $0.category,
                 gradingCompany: $0.gradingCompany,
-                gradeValue: $0.gradeValue
+                gradeValue: $0.gradeValue,
+                condition: $0.condition
             )
         })
     }

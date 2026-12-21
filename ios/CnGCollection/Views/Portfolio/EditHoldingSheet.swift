@@ -33,7 +33,8 @@ struct EditHoldingSheet: View {
             customMarketValue: customValue,
             isGraded: isGraded,
             company: gradingCompany,
-            grade: gradeValue
+            grade: gradeValue,
+            condition: isSealed ? .factorySealed : condition
         )
     }
 
@@ -120,6 +121,20 @@ struct EditHoldingSheet: View {
                         TextField("$0.00", text: $costBasisText)
                             .keyboardType(.decimalPad)
                             .multilineTextAlignment(.trailing)
+                    }
+
+                    if !isGraded && !isSealed && HoldingValuation.conditionMultiplier(condition) != 1.0 && item.unitMarketPrice > 0 {
+                        HStack {
+                            Text("Est. \(condition.rawValue) value (\(Int((HoldingValuation.conditionMultiplier(condition) * 100).rounded()))% of NM)")
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(PriceFormatter.usd(HoldingValuation.effectiveUnitValue(
+                                unitMarketPrice: item.unitMarketPrice, customMarketValue: nil, isGraded: false,
+                                company: nil, grade: nil, condition: condition)))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        .font(.subheadline)
                     }
 
                     HStack {

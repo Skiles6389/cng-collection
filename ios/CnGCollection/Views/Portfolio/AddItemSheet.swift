@@ -12,6 +12,7 @@ struct AddItemSheet: View {
     var initialGraded: Bool? = nil
     var initialCompany: GradingCompany? = nil
     var initialGradeValue: String? = nil
+    var initialCondition: CardCondition? = nil
 
     @State private var quantity: Int = 1
     @State private var isGraded: Bool = false
@@ -38,7 +39,8 @@ struct AddItemSheet: View {
             customMarketValue: nil,
             isGraded: true,
             company: gradingCompany,
-            grade: gradeValue
+            grade: gradeValue,
+            condition: isSealed ? .factorySealed : condition
         )
     }
 
@@ -50,7 +52,8 @@ struct AddItemSheet: View {
             customMarketValue: customValue,
             isGraded: isGraded,
             company: gradingCompany,
-            grade: gradeValue
+            grade: gradeValue,
+            condition: isSealed ? .factorySealed : condition
         )
     }
 
@@ -146,6 +149,20 @@ struct AddItemSheet: View {
                             .multilineTextAlignment(.trailing)
                     }
 
+                    if !isGraded && !isSealed && HoldingValuation.conditionMultiplier(condition) != 1.0, let raw = liveRawPrice, raw > 0 {
+                        HStack {
+                            Text("Est. \(condition.rawValue) value (\(Int((HoldingValuation.conditionMultiplier(condition) * 100).rounded()))% of NM)")
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(PriceFormatter.usd(HoldingValuation.effectiveUnitValue(
+                                unitMarketPrice: raw, customMarketValue: nil, isGraded: false,
+                                company: nil, grade: nil, condition: condition)))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        .font(.subheadline)
+                    }
+
                     HStack {
                         Text("Adds to portfolio")
                             .font(.subheadline.weight(.semibold))
@@ -171,7 +188,7 @@ struct AddItemSheet: View {
                 } footer: {
                     Text(isGraded
                          ? "Leave Market Value on Auto to use an estimate based on the raw market price (marked Est.). Enter an exact sold comp from eBay to use your own value."
-                         : "Leave Market Value on Auto to track the live market price. Enter your own value to lock it in.")
+                         : "Leave Market Value on Auto to track the live Near Mint market price, adjusted by an estimate for LP/MP/HP/DMG condition (marked Est.). Enter your own value to lock it in.")
                 }
 
                 Section("Notes") {
@@ -207,9 +224,12 @@ struct AddItemSheet: View {
             condition = .factorySealed
             isGraded = false
         } else if let initialGraded {
+            if let initialCondition { condition = initialCondition }
             isGraded = initialGraded
             if let initialCompany { gradingCompany = initialCompany }
             if let initialGradeValue { gradeValue = GradeCatalog.canonicalGrade(initialGradeValue) }
+        } else if let initialCondition {
+            condition = initialCondition
         } else if initialGrade != .raw {
             isGraded = true
             if initialGrade.rawValue.hasPrefix("PSA") { gradingCompany = .psa }
