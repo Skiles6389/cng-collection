@@ -115,10 +115,10 @@ struct ItemDetailView: View {
                 catalogItem: detail?.asCatalogItem() ?? initialItem,
                 initialVariantName: selectedVariant?.name,
                 initialMarketPrice: nearMintMarketPrice,
-                initialCondition: initialItem.category == .single && !compsGraded ? rawCondition : nil,
                 initialGraded: initialItem.category == .sealed ? false : compsGraded,
                 initialCompany: compsCompany,
-                initialGradeValue: compsGrade
+                initialGradeValue: compsGrade,
+                initialCondition: initialItem.category == .single && !compsGraded ? rawCondition : nil
             )
         }
         .task {
