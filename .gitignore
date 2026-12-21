@@ -10,3 +10,7 @@ ios/build/
 ios/DerivedData/
 *.xcuserdata
 *.xcscmblueprint
+
+# Python
+__pycache__/
+*.pyc
