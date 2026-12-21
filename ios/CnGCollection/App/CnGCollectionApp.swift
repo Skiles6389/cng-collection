@@ -3,12 +3,19 @@ import SwiftUI
 
 @main
 struct CnGCollectionApp: App {
+    private let modelContainer: ModelContainer
+
+    init() {
+        ScreenshotDemo.configureIfNeeded()
+        modelContainer = ScreenshotDemo.makeModelContainer()
+    }
+
     var body: some Scene {
         WindowGroup {
             RootTabView()
                 .preferredColorScheme(.dark)
         }
-        .modelContainer(for: [OwnedItem.self, PortfolioSnapshot.self])
+        .modelContainer(modelContainer)
     }
 }
 

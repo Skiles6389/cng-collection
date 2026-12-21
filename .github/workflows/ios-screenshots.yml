@@ -1,0 +1,138 @@
+name: iOS Screenshots
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  screenshots:
+    name: iPhone Simulator Screenshots
+    runs-on: macos-15-intel
+    timeout-minutes: 50
+    env:
+      SCREENSHOT_DIR: /tmp/cng-screenshots
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode 26.3 (with fallback)
+        run: |
+          if [ -d "/Applications/Xcode_26.3.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_26.3.app
+          else
+            latest=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1)
+            [ -n "$latest" ] && sudo xcode-select -s "$latest"
+          fi
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+
+      - name: Run pricing Worker locally (real TCGdex + TCGplayer prices)
+        working-directory: worker
+        run: |
+          npm ci
+          nohup npx wrangler dev --local --port 8787 > /tmp/wrangler.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:8787/api/health > /dev/null; then echo "Worker ready"; break; fi
+            sleep 2
+          done
+          curl -s http://127.0.0.1:8787/api/health || { cat /tmp/wrangler.log; exit 1; }
+          echo
+          curl -s "http://127.0.0.1:8787/api/search?q=Charizard%20ex&type=all&limit=3" | head -c 600; echo
+
+      - name: Boot simulator and run screenshot UI tests
+        working-directory: ios
+        run: |
+          xcrun simctl list devices available
+          SIM_ID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          devices = []
+          for runtime, devs in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for d in devs:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      devices.append((runtime, d["name"], d["udid"]))
+          if not devices:
+              sys.exit("no iPhone simulator available")
+          def score(t):
+              runtime, name, _ = t
+              ver = tuple(int(x) for x in runtime.split(".")[-2:] if x.isdigit())
+              pref = 3 if name == "iPhone 16 Pro Max" else 2 if "Pro Max" in name else 1 if "Pro" in name else 0
+              return (pref, ver)
+          devices.sort(key=score, reverse=True)
+          print(devices[0][2])
+          ')
+          echo "Using simulator UDID: $SIM_ID"
+          xcrun simctl boot "$SIM_ID" || true
+          xcrun simctl bootstatus "$SIM_ID" -b
+          xcrun simctl status_bar "$SIM_ID" override --time "9:41" --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 || true
+          rm -rf "$SCREENSHOT_DIR" /tmp/Screenshots.xcresult
+          mkdir -p "$SCREENSHOT_DIR"
+          set +e
+          TEST_RUNNER_SCREENSHOT_DIR="$SCREENSHOT_DIR" \
+          TEST_RUNNER_CNG_SCREENSHOT_API_BASE_URL="http://127.0.0.1:8787" \
+          xcodebuild test \
+            -project CnGCollection.xcodeproj \
+            -scheme CnGCollection \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -only-testing:CnGCollectionUITests \
+            -resultBundlePath /tmp/Screenshots.xcresult \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee /tmp/xcodebuild-ui.log
+          echo "xcodebuild exit: \${PIPESTATUS[0]}"
+          set -e
+
+      - name: Collect screenshots
+        run: |
+          ls -la "$SCREENSHOT_DIR" || true
+          missing=0
+          for n in 01-portfolio 02-search 03-item-detail 04-scan 05-movers; do
+            [ -s "$SCREENSHOT_DIR/$n.png" ] || missing=1
+          done
+          if [ "$missing" = "1" ] && [ -d /tmp/Screenshots.xcresult ]; then
+            echo "Direct PNGs missing; exporting attachments from xcresult"
+            rm -rf /tmp/xcresult-attachments && mkdir -p /tmp/xcresult-attachments
+            xcrun xcresulttool export attachments --path /tmp/Screenshots.xcresult --output-path /tmp/xcresult-attachments || true
+            ls -la /tmp/xcresult-attachments || true
+            python3 ios/tool/screenshots/export_attachments.py
+          fi
+          ls -la "$SCREENSHOT_DIR"
+          fail=0
+          for n in 01-portfolio 02-search 03-item-detail 04-scan 05-movers; do
+            f="$SCREENSHOT_DIR/$n.png"
+            if [ -s "$f" ]; then file "$f"; else echo "MISSING $f"; fail=1; fi
+          done
+          exit $fail
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cng-ios-screenshots
+          path: |
+            /tmp/cng-screenshots/
+            /tmp/xcodebuild-ui.log
+            /tmp/wrangler.log
+          if-no-files-found: warn
+
+      - name: Upload xcresult
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cng-ios-screenshots-xcresult
+          path: /tmp/Screenshots.xcresult
+          if-no-files-found: ignore
