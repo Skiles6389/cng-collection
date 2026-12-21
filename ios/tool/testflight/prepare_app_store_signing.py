@@ -188,9 +188,12 @@ def main():
     profile = ensure_profile(token, bundle_resource_id, cert_id)
     name, path = write_profile(profile, output_dir)
 
-    print(f"profile_name={name}")
-    print(f"profile_path={path}")
-    print(f"certificate_id={cert_id}")
+    # Shell-quote: the profile name has spaces and parentheses, and the
+    # workflow eval's these lines.
+    import shlex
+    print(f"profile_name={shlex.quote(name)}")
+    print(f"profile_path={shlex.quote(path)}")
+    print(f"certificate_id={shlex.quote(cert_id)}")
 
 
 if __name__ == "__main__":
