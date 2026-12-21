@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI helper: ensure App Store profile for Solitaire (creates bundle id if needed).
+"""CI helper: ensure App Store profile for CnG Collection (creates bundle id if needed).
 
     python3 prepare_app_store_signing.py <bundle id> <path to .p12> <p12 password> <output dir> [display name]
 
@@ -19,7 +19,7 @@ from asc_team_id import ensure_bundle
 
 CERT_TYPE = "IOS_DISTRIBUTION"
 PROFILE_TYPE = "IOS_APP_STORE"
-PROFILE_NAME = "SolitaireAppStore"
+PROFILE_NAME = "CnG Collection App Store (com.cngproductions.cngcollection)"
 
 
 def run(cmd, **kwargs):

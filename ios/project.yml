@@ -23,8 +23,9 @@ targets:
       - path: CnGCollection
         excludes:
           - "**/*.md"
-    info:
-      path: CnGCollection/Info.plist
+    # No `info:` block on purpose: XcodeGen would regenerate (overwrite)
+    # CnGCollection/Info.plist and drop the display name, camera/photo usage
+    # strings and ITSAppUsesNonExemptEncryption. INFOPLIST_FILE points at it.
     configFiles:
       Release: Signing.xcconfig
     settings:
