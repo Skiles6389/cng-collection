@@ -73,8 +73,8 @@ struct ItemDetailView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
                     .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(CollectorTheme.emerald)
+                        RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous)
+                            .fill(CollectorTheme.accent)
                     )
                     .foregroundStyle(Color.black)
             }
@@ -104,7 +104,7 @@ struct ItemDetailView: View {
                 case .success(let img):
                     img.resizable().scaledToFit()
                 case .empty:
-                    ProgressView().tint(CollectorTheme.emerald)
+                    ProgressView().tint(CollectorTheme.accent)
                 case .failure:
                     Image(systemName: initialItem.category == .sealed ? "shippingbox.fill" : "rectangle.portrait.fill")
                         .font(.system(size: 56))
@@ -114,7 +114,7 @@ struct ItemDetailView: View {
                 }
             }
             .frame(height: 260)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous))
             .shadow(color: .black.opacity(0.45), radius: 14, y: 8)
 
             VStack(spacing: 6) {
@@ -151,7 +151,7 @@ struct ItemDetailView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity)
-        .collectorCard(cornerRadius: 18)
+        .collectorCard()
     }
 
     private var pricingPanel: some View {
@@ -162,7 +162,7 @@ struct ItemDetailView: View {
                     .foregroundStyle(CollectorTheme.textSecondary)
                 Spacer()
                 if isLoadingDetail {
-                    ProgressView().scaleEffect(0.8).tint(CollectorTheme.emerald)
+                    ProgressView().scaleEffect(0.8).tint(CollectorTheme.accent)
                 }
             }
 
@@ -178,14 +178,10 @@ struct ItemDetailView: View {
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
                                     .background(
-                                        Capsule().fill(
-                                            selectedVariantIndex == idx
-                                                ? CollectorTheme.emerald.opacity(0.22)
-                                                : CollectorTheme.surfaceElevated
-                                        )
+                                        RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous).fill(selectedVariantIndex == idx ? CollectorTheme.accent : Color.clear).overlay(RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous).stroke(selectedVariantIndex == idx ? CollectorTheme.accent : CollectorTheme.border, lineWidth: 1))
                                     )
                                     .foregroundStyle(
-                                        selectedVariantIndex == idx ? CollectorTheme.emerald : CollectorTheme.textSecondary
+                                        selectedVariantIndex == idx ? CollectorTheme.accentInk : CollectorTheme.textSoft
                                     )
                             }
                             .buttonStyle(.plain)
@@ -195,10 +191,10 @@ struct ItemDetailView: View {
             }
 
             HStack(spacing: 10) {
-                priceStatBox(title: "Market", value: displayMarketPrice, accent: CollectorTheme.emerald)
-                priceStatBox(title: "Low", value: selectedVariant?.lowPrice, accent: CollectorTheme.textPrimary)
-                priceStatBox(title: "Mid", value: selectedVariant?.midPrice, accent: CollectorTheme.textPrimary)
-                priceStatBox(title: "High", value: selectedVariant?.highPrice, accent: CollectorTheme.gold)
+                priceStatBox(title: "MARKET", value: displayMarketPrice, accent: CollectorTheme.success)
+                priceStatBox(title: "LOW", value: selectedVariant?.lowPrice, accent: CollectorTheme.textPrimary)
+                priceStatBox(title: "MID", value: selectedVariant?.midPrice, accent: CollectorTheme.textPrimary)
+                priceStatBox(title: "HIGH", value: selectedVariant?.highPrice, accent: CollectorTheme.textSoft)
             }
         }
         .padding(14)
@@ -219,7 +215,7 @@ struct ItemDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous)
                 .fill(CollectorTheme.surfaceElevated)
         )
     }
@@ -242,12 +238,10 @@ struct ItemDetailView: View {
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 7)
                                     .background(
-                                        Capsule().fill(
-                                            selectedGrade == grade ? CollectorTheme.gold : CollectorTheme.surfaceElevated
-                                        )
+                                        RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous).fill(selectedGrade == grade ? CollectorTheme.accent : Color.clear).overlay(RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous).stroke(selectedGrade == grade ? CollectorTheme.accent : CollectorTheme.border, lineWidth: 1))
                                     )
                                     .foregroundStyle(
-                                        selectedGrade == grade ? Color.black : CollectorTheme.textSecondary
+                                        selectedGrade == grade ? CollectorTheme.accentInk : CollectorTheme.textSoft
                                     )
                             }
                             .buttonStyle(.plain)
@@ -275,14 +269,14 @@ struct ItemDetailView: View {
                 }
                 .padding(14)
                 .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(CollectorTheme.gold.opacity(0.18))
+                    RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous)
+                        .fill(Color.white.opacity(0.06))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(CollectorTheme.gold.opacity(0.45), lineWidth: 1)
+                            RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous)
+                                .stroke(CollectorTheme.borderStrong, lineWidth: 1)
                         )
                 )
-                .foregroundStyle(CollectorTheme.gold)
+                .foregroundStyle(CollectorTheme.accent)
             }
             .buttonStyle(.plain)
         }

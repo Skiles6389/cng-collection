@@ -88,6 +88,12 @@ struct PortfolioView: View {
             }
             .background(CollectorTheme.background.ignoresSafeArea())
             .navigationTitle("Portfolio")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    CnGBrandTitleView(subtitle: "COLLECTION")
+                }
+            }
             .searchable(text: $searchText, prompt: "Filter your collection")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -103,10 +109,10 @@ struct PortfolioView: View {
                         Task { await refreshAllPrices() }
                     } label: {
                         if isRefreshing {
-                            ProgressView().tint(CollectorTheme.emerald)
+                            ProgressView().tint(CollectorTheme.accent)
                         } else {
                             Image(systemName: "arrow.clockwise")
-                                .foregroundStyle(CollectorTheme.emerald)
+                                .foregroundStyle(CollectorTheme.accent)
                         }
                     }
                     .disabled(isRefreshing)
@@ -133,7 +139,7 @@ struct PortfolioView: View {
                         .foregroundStyle(CollectorTheme.textSecondary)
                         .tracking(1.0)
                     Text(PriceFormatter.usd(summary.totalValue))
-                        .font(.system(size: 34, weight: .bold, design: .rounded).monospacedDigit())
+                        .font(CollectorTheme.display(38, weight: .heavy).monospacedDigit())
                         .foregroundStyle(CollectorTheme.textPrimary)
                 }
                 Spacer()
@@ -141,7 +147,7 @@ struct PortfolioView: View {
                     .font(.caption.weight(.semibold))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(Capsule().fill(CollectorTheme.surfaceElevated))
+                    .background(RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous).fill(CollectorTheme.surfaceElevated).overlay(RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous).stroke(CollectorTheme.border, lineWidth: 1)))
                     .foregroundStyle(CollectorTheme.textSecondary)
             }
 
@@ -170,7 +176,7 @@ struct PortfolioView: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(
-                                Capsule().fill((summary.unrealizedGain >= 0 ? CollectorTheme.emerald : CollectorTheme.crimson).opacity(0.18))
+                                RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous).fill(summary.unrealizedGain >= 0 ? CollectorTheme.successSoft : CollectorTheme.dangerSoft)
                             )
                             .foregroundStyle(summary.unrealizedGain >= 0 ? CollectorTheme.emerald : CollectorTheme.crimson)
                     }
@@ -178,8 +184,23 @@ struct PortfolioView: View {
                 Spacer()
             }
         }
-        .padding(16)
-        .collectorCard(cornerRadius: 18)
+        .padding(18)
+        .background(
+            ZStack {
+                CollectorTheme.surface
+                RadialGradient(
+                    colors: [Color.white.opacity(0.07), Color.clear],
+                    center: .topTrailing,
+                    startRadius: 8,
+                    endRadius: 240
+                )
+            }
+            .clipShape(RoundedRectangle(cornerRadius: CollectorTheme.cardRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: CollectorTheme.cardRadius, style: .continuous)
+                    .stroke(CollectorTheme.border, lineWidth: 1)
+            )
+        )
     }
 
     private var filterAndSortBar: some View {
@@ -191,17 +212,7 @@ struct PortfolioView: View {
                             selectedFilter = filter
                         } label: {
                             Text(filter.rawValue)
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(
-                                    Capsule().fill(
-                                        selectedFilter == filter ? CollectorTheme.emerald : CollectorTheme.surface
-                                    )
-                                )
-                                .foregroundStyle(
-                                    selectedFilter == filter ? Color.black : CollectorTheme.textSecondary
-                                )
+                                .cngFilterChip(isActive: selectedFilter == filter)
                         }
                         .buttonStyle(.plain)
                     }
@@ -308,7 +319,7 @@ struct PortfolioView: View {
             }
         }
         .padding(12)
-        .collectorCard(cornerRadius: 14)
+        .collectorCard()
     }
 
     private func deleteItem(_ item: OwnedItem) {

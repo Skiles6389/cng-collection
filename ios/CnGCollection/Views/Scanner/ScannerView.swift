@@ -31,14 +31,14 @@ struct ScannerView: View {
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
-                            .background(Capsule().fill(.ultraThinMaterial))
+                            .background(RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous).fill(Color.black.opacity(0.85)).overlay(RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous).stroke(CollectorTheme.borderStrong, lineWidth: 1)))
                             .foregroundStyle(CollectorTheme.textPrimary)
                             .padding(.top, 12)
                     }
 
                     Spacer()
 
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous)
                         .stroke(CollectorTheme.emerald.opacity(0.9), style: StrokeStyle(lineWidth: 3, dash: [14, 8]))
                         .frame(width: 250, height: 350)
                         .overlay(alignment: .bottom) {
@@ -46,7 +46,7 @@ struct ScannerView: View {
                                 .font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
-                                .background(Capsule().fill(Color.black.opacity(0.65)))
+                                .background(RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous).fill(Color.black.opacity(0.82)).overlay(RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous).stroke(CollectorTheme.border, lineWidth: 1)))
                                 .foregroundStyle(.white)
                                 .padding(.bottom, 12)
                         }
@@ -59,6 +59,12 @@ struct ScannerView: View {
             }
             .background(CollectorTheme.background.ignoresSafeArea())
             .navigationTitle("Scan")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    CnGBrandTitleView(subtitle: "SCANNER")
+                }
+            }
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 cameraController.startIfAuthorized()
@@ -112,7 +118,7 @@ struct ScannerView: View {
                 }
                 .foregroundStyle(.white)
                 .frame(width: 64, height: 54)
-                .background(RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(0.55)))
+                .background(RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous).fill(Color.black.opacity(0.55)))
             }
 
             Button {
@@ -153,7 +159,7 @@ struct ScannerView: View {
                 }
                 .foregroundStyle(cameraController.isTorchOn ? CollectorTheme.gold : .white)
                 .frame(width: 64, height: 54)
-                .background(RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(0.55)))
+                .background(RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous).fill(Color.black.opacity(0.55)))
             }
         }
     }

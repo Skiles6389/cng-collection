@@ -26,7 +26,7 @@ struct SearchView: View {
                         popularSearchesSection
                     } else if isLoading {
                         ProgressView("Searching prices...")
-                            .tint(CollectorTheme.emerald)
+                            .tint(CollectorTheme.accent)
                             .foregroundStyle(CollectorTheme.textSecondary)
                             .padding(.top, 48)
                     } else if let errorMessage {
@@ -71,6 +71,12 @@ struct SearchView: View {
             }
             .background(CollectorTheme.background.ignoresSafeArea())
             .navigationTitle("Search")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    CnGBrandTitleView(subtitle: "SEARCH")
+                }
+            }
             .searchable(text: $query, prompt: "Cards, Japanese, slabs, sealed...")
             .onChange(of: query) { _, _ in scheduleSearch() }
             .onChange(of: selectedFilter) { _, _ in scheduleSearch() }
@@ -92,12 +98,15 @@ struct SearchView: View {
                             .padding(.horizontal, 14)
                             .padding(.vertical, 7)
                             .background(
-                                Capsule().fill(
-                                    selectedFilter == filter ? CollectorTheme.emerald : CollectorTheme.surface
+                                RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous)
+                                .fill(selectedFilter == filter ? CollectorTheme.accent : Color.clear)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous)
+                                        .stroke(selectedFilter == filter ? CollectorTheme.accent : CollectorTheme.border, lineWidth: 1)
                                 )
                             )
                             .foregroundStyle(
-                                selectedFilter == filter ? Color.black : CollectorTheme.textSecondary
+                                selectedFilter == filter ? CollectorTheme.accentInk : CollectorTheme.textSoft
                             )
                     }
                     .buttonStyle(.plain)
@@ -121,7 +130,7 @@ struct SearchView: View {
                         HStack {
                             Image(systemName: "magnifyingglass")
                                 .font(.caption)
-                                .foregroundStyle(CollectorTheme.emerald)
+                                .foregroundStyle(CollectorTheme.accent)
                             Text(entry.label)
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(CollectorTheme.textPrimary)
@@ -129,7 +138,7 @@ struct SearchView: View {
                             Spacer()
                         }
                         .padding(12)
-                        .collectorCard(cornerRadius: 12)
+                        .collectorCard()
                     }
                     .buttonStyle(.plain)
                 }

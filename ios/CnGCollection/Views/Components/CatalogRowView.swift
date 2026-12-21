@@ -13,7 +13,7 @@ struct CatalogRowView: View {
                         .resizable()
                         .scaledToFit()
                 case .failure, .empty:
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous)
                         .fill(CollectorTheme.surfaceElevated)
                         .overlay(
                             Image(systemName: item.category == .sealed ? "shippingbox.fill" : "rectangle.portrait.fill")
@@ -23,12 +23,19 @@ struct CatalogRowView: View {
                     Color.clear
                 }
             }
-            .frame(width: 52, height: 72)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .frame(width: 54, height: 74)
+            .background(CollectorTheme.surfaceElevated)
+            .clipShape(RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous)
+                    .stroke(CollectorTheme.border, lineWidth: 1)
+            )
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 5) {
                 Text(item.name)
-                    .font(.subheadline.weight(.semibold))
+                    .font(CollectorTheme.display(17, weight: .bold))
+                    .textCase(.uppercase)
+                    .tracking(0.3)
                     .foregroundStyle(CollectorTheme.textPrimary)
                     .lineLimit(2)
 
@@ -48,40 +55,42 @@ struct CatalogRowView: View {
                 HStack(spacing: 6) {
                     BadgePill(
                         text: item.language.label,
-                        color: item.language == .japanese ? CollectorTheme.gold : CollectorTheme.emerald
+                        color: item.language == .japanese ? CollectorTheme.textPrimary : CollectorTheme.textSoft
                     )
                     BadgePill(
                         text: item.category.label,
-                        color: item.category == .sealed ? Color.blue : CollectorTheme.textSecondary
+                        color: CollectorTheme.textSecondary
                     )
                 }
             }
 
             Spacer(minLength: 8)
 
-            VStack(alignment: .trailing, spacing: 4) {
+            VStack(alignment: .trailing, spacing: 5) {
                 Text(PriceFormatter.usd(item.marketPrice))
-                    .font(.subheadline.weight(.bold).monospacedDigit())
+                    .font(CollectorTheme.display(18, weight: .bold).monospacedDigit())
                     .foregroundStyle(CollectorTheme.textPrimary)
 
                 if let pct = changePercent {
                     Text(PriceFormatter.signedPercent(pct))
-                        .font(.caption2.weight(.bold).monospacedDigit())
-                        .padding(.horizontal, 7)
+                        .font(CollectorTheme.display(12, weight: .bold).monospacedDigit())
+                        .padding(.horizontal, 6)
                         .padding(.vertical, 3)
                         .background(
-                            Capsule().fill((pct >= 0 ? CollectorTheme.emerald : CollectorTheme.crimson).opacity(0.18))
+                            RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous)
+                                .fill(pct >= 0 ? CollectorTheme.successSoft : CollectorTheme.dangerSoft)
                         )
-                        .foregroundStyle(pct >= 0 ? CollectorTheme.emerald : CollectorTheme.crimson)
+                        .foregroundStyle(pct >= 0 ? CollectorTheme.success : CollectorTheme.danger)
                 } else if item.marketPrice == nil {
-                    Text("eBay Comps")
-                        .font(.caption2)
+                    Text("EBAY COMPS")
+                        .font(CollectorTheme.display(11, weight: .bold))
+                        .tracking(0.6)
                         .foregroundStyle(CollectorTheme.textSecondary)
                 }
             }
         }
         .padding(12)
-        .collectorCard(cornerRadius: 14)
+        .collectorCard()
     }
 }
 
@@ -91,10 +100,19 @@ struct BadgePill: View {
 
     var body: some View {
         Text(text)
-            .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 7)
+            .font(CollectorTheme.display(11, weight: .bold))
+            .textCase(.uppercase)
+            .tracking(0.7)
+            .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(Capsule().fill(color.opacity(0.16)))
+            .background(
+                RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous)
+                    .fill(Color.white.opacity(0.06))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous)
+                            .stroke(CollectorTheme.border, lineWidth: 1)
+                    )
+            )
             .foregroundStyle(color)
     }
 }

@@ -64,8 +64,9 @@ struct PriceHistoryChartView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
+                    Text(title.uppercased())
+                    .font(CollectorTheme.display(16, weight: .bold))
+                    .tracking(0.6)
                         .foregroundStyle(CollectorTheme.textSecondary)
                     if let pt = selectedPoint {
                         HStack(spacing: 8) {
@@ -117,7 +118,7 @@ struct PriceHistoryChartView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 130)
                 .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous)
                         .fill(CollectorTheme.background.opacity(0.5))
                 )
             } else {

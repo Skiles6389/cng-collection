@@ -104,6 +104,8 @@ struct AddItemSheet: View {
                         .lineLimit(2...4)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(CollectorTheme.background.ignoresSafeArea())
             .navigationTitle("Add to Collection")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

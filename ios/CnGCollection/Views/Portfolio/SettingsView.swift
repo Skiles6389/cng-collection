@@ -2,44 +2,82 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
-    @AppStorage(PricingAPIClient.baseURLDefaultsKey) private var apiBaseURL: String = ""
-    @AppStorage("cng_default_sort") private var defaultSort: String = PortfolioSortOption.valueDesc.rawValue
+    @State private var workerURL: String = PricingAPIClient.shared.workerBaseURLString
+    @AppStorage("cng_default_sort") private var defaultSortRaw: String = PortfolioSortOption.valueDesc.rawValue
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("https://cng-collection-api.<subdomain>.workers.dev", text: $apiBaseURL)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                } header: {
-                    Text("Pricing API (Cloudflare Worker)")
-                } footer: {
-                    Text("Optional: Leave blank to use the built-in free TCGdex catalog fallback. Set your deployed Cloudflare Worker URL to enable live tcgcsv English/Japanese/Sealed pricing and daily movers.")
-                }
-
-                Section("Portfolio Defaults") {
-                    Picker("Default Sort", selection: $defaultSort) {
-                        ForEach(PortfolioSortOption.allCases) { opt in
-                            Text(opt.rawValue).tag(opt.rawValue)
+                    HStack(spacing: 12) {
+                        Image("CnGBrandMark")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 40, height: 40)
+                            .clipShape(RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("COME N GO COLLECTIBLES")
+                                .font(CollectorTheme.display(16, weight: .bold))
+                                .tracking(0.5)
+                                .foregroundStyle(CollectorTheme.textPrimary)
+                            Text("cngcollect.com · Native iOS Price Checker")
+                                .font(.caption)
+                                .foregroundStyle(CollectorTheme.textSecondary)
                         }
                     }
+                    .listRowBackground(CollectorTheme.surface)
                 }
 
-                Section("About CnG Collection") {
-                    LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0")
-                    LabeledContent("Pricing Tier", value: "Free Start (TCGdex + tcgcsv + eBay Sold)")
-                    LabeledContent("Scanner", value: "On-Device Apple Vision (Zero API cost)")
+                Section {
+                    TextField("https://cng-collection-api.<subdomain>.workers.dev", text: $workerURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .foregroundStyle(CollectorTheme.textPrimary)
+                        .listRowBackground(CollectorTheme.surface)
+                } header: {
+                    Text("PRICING BACKEND (CLOUDFLARE WORKER)")
+                        .font(CollectorTheme.display(12, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundStyle(CollectorTheme.textSecondary)
+                } footer: {
+                    Text("Leave blank to use the built-in direct TCGdex live pricing fallback. Add your deployed Cloudflare Worker URL for cached sealed products, Movers, and daily price history.")
+                        .foregroundStyle(CollectorTheme.textSecondary)
+                }
+
+                Section {
+                    Picker("Default Portfolio Sort", selection: $defaultSortRaw) {
+                        ForEach(PortfolioSortOption.allCases) { option in
+                            Text(option.rawValue).tag(option.rawValue)
+                        }
+                    }
+                    .listRowBackground(CollectorTheme.surface)
+                } header: {
+                    Text("PORTFOLIO")
+                        .font(CollectorTheme.display(12, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundStyle(CollectorTheme.textSecondary)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(CollectorTheme.background.ignoresSafeArea())
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .foregroundStyle(CollectorTheme.textSoft)
+                }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Save") {
+                        PricingAPIClient.shared.workerBaseURLString = workerURL
+                        dismiss()
+                    }
+                    .fontWeight(.bold)
+                    .foregroundStyle(CollectorTheme.accent)
                 }
             }
         }
+        .preferredColorScheme(.dark)
     }
 }
