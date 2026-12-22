@@ -30,13 +30,28 @@ struct SearchView: View {
                             .foregroundStyle(CollectorTheme.textSecondary)
                             .padding(.top, 48)
                     } else if let errorMessage {
-                        VStack(spacing: 8) {
+                        VStack(spacing: 10) {
                             Image(systemName: "wifi.exclamationmark")
                                 .font(.title2)
                                 .foregroundStyle(CollectorTheme.crimson)
+                            Text("Couldn't load prices")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(CollectorTheme.textPrimary)
                             Text(errorMessage)
                                 .font(.caption)
                                 .foregroundStyle(CollectorTheme.textSecondary)
+                                .multilineTextAlignment(.center)
+                            Button {
+                                scheduleSearch()
+                            } label: {
+                                Label("Retry", systemImage: "arrow.clockwise")
+                                    .font(.caption.weight(.bold))
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 8)
+                                    .background(RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous).fill(CollectorTheme.accent))
+                                    .foregroundStyle(Color.black)
+                            }
+                            .buttonStyle(.plain)
                         }
                         .padding(.top, 48)
                     } else if results.isEmpty {
@@ -48,8 +63,10 @@ struct SearchView: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(CollectorTheme.textPrimary)
                             Text(selectedFilter == .sealed
-                                 ? "Sealed pricing requires your Cloudflare Worker URL in Portfolio → Settings."
-                                 : "Try searching by Pokémon name, set name, or card number.")
+                                 ? "Try a product type (\"booster box\", \"Elite Trainer Box\") with or without a set name."
+                                 : (selectedFilter == .japanese
+                                    ? "Try a Pokémon name in English or Japanese, a set name, or a card number."
+                                    : "Try searching by Pokémon name, set name, or card number."))
                                 .font(.caption)
                                 .foregroundStyle(CollectorTheme.textSecondary)
                                 .multilineTextAlignment(.center)
@@ -168,10 +185,16 @@ struct SearchView: View {
         isLoading = true
         errorMessage = nil
         do {
-            results = try await PricingAPIClient.shared.search(query: query, type: filter, limit: 30)
+            let found = try await PricingAPIClient.shared.search(query: query, type: filter, limit: 30)
+            // A slow older search must never overwrite the results of a newer one.
+            guard !Task.isCancelled else { return }
+            results = found
         } catch {
+            guard !Task.isCancelled else { return }
+            results = []
             errorMessage = error.localizedDescription
         }
+        guard !Task.isCancelled else { return }
         isLoading = false
     }
 }

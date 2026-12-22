@@ -11,6 +11,7 @@ struct MoversView: View {
     @State private var response: MoversResponse? = nil
     @State private var selectedSegment: MoverSegment = .gainers
     @State private var isLoading: Bool = false
+    @State private var errorMessage: String? = nil
 
     private var displayedItems: [MoverItem] {
         guard let response else { return [] }
@@ -60,6 +61,44 @@ struct MoversView: View {
                             .tracking(0.8)
                             .tint(CollectorTheme.accent)
                             .padding(.top, 48)
+                    } else if let errorMessage, displayedItems.isEmpty {
+                        VStack(spacing: 10) {
+                            Image(systemName: "wifi.exclamationmark")
+                                .font(.title2)
+                                .foregroundStyle(CollectorTheme.crimson)
+                            Text("Couldn't load movers")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(CollectorTheme.textPrimary)
+                            Text(errorMessage)
+                                .font(.caption)
+                                .foregroundStyle(CollectorTheme.textSecondary)
+                                .multilineTextAlignment(.center)
+                            Button {
+                                Task { await loadMovers() }
+                            } label: {
+                                Label("Retry", systemImage: "arrow.clockwise")
+                                    .font(.caption.weight(.bold))
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 8)
+                                    .background(RoundedRectangle(cornerRadius: CollectorTheme.radius, style: .continuous).fill(CollectorTheme.accent))
+                                    .foregroundStyle(Color.black)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.top, 48)
+                    } else if displayedItems.isEmpty {
+                        VStack(spacing: 8) {
+                            Image(systemName: "chart.line.uptrend.xyaxis")
+                                .font(.title2)
+                                .foregroundStyle(CollectorTheme.textSecondary)
+                            Text("No movers to show yet")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(CollectorTheme.textPrimary)
+                            Text("Pull down to refresh.")
+                                .font(.caption)
+                                .foregroundStyle(CollectorTheme.textSecondary)
+                        }
+                        .padding(.top, 48)
                     } else {
                         LazyVStack(spacing: 10) {
                             ForEach(displayedItems) { mover in
@@ -103,7 +142,12 @@ struct MoversView: View {
     @MainActor
     private func loadMovers() async {
         isLoading = true
-        response = try? await PricingAPIClient.shared.fetchMovers()
+        do {
+            response = try await PricingAPIClient.shared.fetchMovers()
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
         isLoading = false
     }
 }

@@ -12,6 +12,7 @@ actor TcgcsvClient {
         let groupId: Int
         let name: String
         let abbreviation: String?
+        var publishedOn: String? = nil
     }
 
     struct PriceRow {
@@ -28,12 +29,18 @@ actor TcgcsvClient {
         let name: String
         let imageUrl: String?
         let number: String?
+        var upc: String? = nil
         var isSealed: Bool { number == nil }
+        /// Digital code cards bundled with sealed products are not collectibles worth listing first.
+        var isCodeCard: Bool { name.lowercased().hasPrefix("code card") }
     }
 
     private var groupsCache: [Int: [Group]] = [:]
     private var productsCache: [String: [Product]] = [:]
     private var pricesCache: [String: [PriceRow]] = [:]
+    /// Every product of a category (group + product), loaded once per session for
+    /// Japanese English-name search, generic sealed search and UPC barcode lookup.
+    private var categoryIndex: [Int: [(group: Group, product: Product)]] = [:]
 
     private func fetchJSON(_ urlString: String) async -> Any? {
         guard let url = URL(string: urlString) else { return nil }
@@ -54,7 +61,7 @@ actor TcgcsvClient {
         let rows = results(await fetchJSON("https://tcgcsv.com/tcgplayer/\(category)/groups"))
         let groups = rows.compactMap { row -> Group? in
             guard let id = TcgDexPricingParser.int(row["groupId"]), let name = row["name"] as? String else { return nil }
-            return Group(groupId: id, name: name, abbreviation: row["abbreviation"] as? String)
+            return Group(groupId: id, name: name, abbreviation: row["abbreviation"] as? String, publishedOn: row["publishedOn"] as? String)
         }
         if !groups.isEmpty { groupsCache[category] = groups }
         return groups
@@ -68,7 +75,8 @@ actor TcgcsvClient {
             guard let id = TcgDexPricingParser.int(row["productId"]), let name = row["name"] as? String else { return nil }
             let ext = (row["extendedData"] as? [[String: Any]]) ?? []
             let number = ext.first(where: { ($0["name"] as? String) == "Number" })?["value"] as? String
-            return Product(productId: id, name: name, imageUrl: row["imageUrl"] as? String, number: number)
+            let upc = ext.first(where: { ($0["name"] as? String)?.uppercased() == "UPC" })?["value"] as? String
+            return Product(productId: id, name: name, imageUrl: row["imageUrl"] as? String, number: number, upc: upc)
         }
         if !products.isEmpty { productsCache[key] = products }
         return products
@@ -167,50 +175,194 @@ actor TcgcsvClient {
         }
     }
 
-    /// Sealed product search without the Worker: tcgcsv groups matching any query token,
-    /// then sealed products (no card number) whose name + set contains every token.
-    func searchSealed(query: String, limit: Int) async -> [CatalogItem] {
-        let tokens = query.lowercased()
+    // MARK: - Catalog-wide index
+
+    /// Loads every product in a category with bounded concurrency (responses are cached per group).
+    func index(category: Int) async -> [(group: Group, product: Product)] {
+        if let cached = categoryIndex[category] { return cached }
+        let all = await groups(category: category)
+        guard !all.isEmpty else { return [] }
+        var byGroup: [Int: [Product]] = [:]
+        await withTaskGroup(of: (Int, [Product]).self) { taskGroup in
+            var iterator = all.makeIterator()
+            func addNext() {
+                guard let g = iterator.next() else { return }
+                taskGroup.addTask { (g.groupId, await self.products(category: category, groupId: g.groupId)) }
+            }
+            for _ in 0..<8 { addNext() }
+            while let (gid, prods) = await taskGroup.next() {
+                byGroup[gid] = prods
+                addNext()
+            }
+        }
+        var out: [(group: Group, product: Product)] = []
+        for g in all {
+            for p in byGroup[g.groupId] ?? [] { out.append((g, p)) }
+        }
+        // Only cache complete indexes so a transient network failure can be retried.
+        if !out.isEmpty, byGroup.values.allSatisfy({ !$0.isEmpty }) || byGroup.count == all.count {
+            categoryIndex[category] = out
+        }
+        return out
+    }
+
+    static func tokens(_ query: String) -> [String] {
+        query.lowercased()
+            .folding(options: .diacriticInsensitive, locale: Locale(identifier: "en_US"))
             .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
             .map(String.init)
-            .filter { $0 != "sealed" && $0 != "pokemon" }
-        guard !tokens.isEmpty else { return [] }
+    }
 
-        var out: [CatalogItem] = []
+    private static func normalizedText(_ s: String) -> String {
+        tokens(s).joined(separator: " ")
+    }
+
+    /// Normalizes UPC/EAN values: digits only, leading zeros dropped ("0-820650-807718" -> "820650807718").
+    static func normalizeUPC(_ raw: String?) -> String {
+        var digits = String((raw ?? "").filter { $0.isNumber })
+        while digits.count > 1, digits.hasPrefix("0") { digits.removeFirst() }
+        return digits
+    }
+
+    private func makeItem(
+        category: Int,
+        language: ItemLanguage,
+        group: Group,
+        product: Product,
+        prices: [PriceRow],
+        now: String
+    ) -> CatalogItem {
+        let rows = prices.filter { $0.productId == product.productId }
+        let variants = Self.toVariants(rows)
+        let kind: ItemCategory = product.isSealed ? .sealed : .single
+        return CatalogItem(
+            id: "tcgcsv-\(category)-\(group.groupId)-\(product.productId)",
+            name: product.name,
+            setName: group.name,
+            setCode: group.abbreviation ?? "",
+            cardNumber: product.number,
+            language: language,
+            category: kind,
+            imageUrl: product.imageUrl,
+            marketPrice: variants.compactMap { $0.marketPrice }.first,
+            variants: variants,
+            source: "tcgcsv",
+            updatedAt: now,
+            ebayQuery: EbaySoldURLBuilder.buildQuery(name: product.name, setName: nil, cardNumber: product.number, language: language, category: kind)
+        )
+    }
+
+    private func itemsWithPrices(category: Int, language: ItemLanguage, matches: [(group: Group, product: Product)]) async -> [CatalogItem] {
         let now = ISO8601DateFormatter().string(from: Date())
-        for (category, language) in [(Self.englishCategory, ItemLanguage.english), (Self.japaneseCategory, ItemLanguage.japanese)] {
-            let all = await groups(category: category)
-            let matchingGroups = all.filter { g in
-                let name = g.name.lowercased()
-                return tokens.contains(where: { name.contains($0) })
-            }.prefix(4)
+        var priceMap: [Int: [PriceRow]] = [:]
+        let groupIds = Array(Set(matches.map { $0.group.groupId }))
+        await withTaskGroup(of: (Int, [PriceRow]).self) { tg in
+            for gid in groupIds {
+                tg.addTask { (gid, await self.prices(category: category, groupId: gid)) }
+            }
+            for await (gid, rows) in tg { priceMap[gid] = rows }
+        }
+        return matches.map {
+            makeItem(category: category, language: language, group: $0.group, product: $0.product, prices: priceMap[$0.group.groupId] ?? [], now: now)
+        }
+    }
 
-            for group in matchingGroups {
-                let products = await products(category: category, groupId: group.groupId).filter { $0.isSealed }
-                let prices = await prices(category: category, groupId: group.groupId)
-                for product in products {
-                    let haystack = (product.name + " " + group.name).lowercased()
-                    guard tokens.allSatisfy({ haystack.contains($0) }) else { continue }
-                    let rows = prices.filter { $0.productId == product.productId }
-                    let variants = Self.toVariants(rows)
-                    let market = variants.compactMap { $0.marketPrice }.first
-                    out.append(CatalogItem(
-                        id: "tcgcsv-\(category)-\(group.groupId)-\(product.productId)",
-                        name: product.name,
-                        setName: group.name,
-                        setCode: group.abbreviation ?? "",
-                        cardNumber: nil,
-                        language: language,
-                        category: .sealed,
-                        imageUrl: product.imageUrl,
-                        marketPrice: market,
-                        variants: variants,
-                        source: "tcgcsv",
-                        updatedAt: now,
-                        ebayQuery: EbaySoldURLBuilder.buildQuery(name: product.name, setName: nil, cardNumber: nil, language: language, category: .sealed)
-                    ))
-                    if out.count >= limit { return out }
-                }
+    /// Ranks name matches: exact name, then prefix, then word-prefix, then contains.
+    static func rank(productName: String, query: String) -> Int {
+        let n = normalizedText(productName)
+        let q = normalizedText(query)
+        if n == q { return 0 }
+        if n.hasPrefix(q + " ") || n.hasPrefix(q) && q.count > 2 && n.dropFirst(q.count).first == " " { return 1 }
+        if n.hasPrefix(q) { return 2 }
+        if (" " + n).contains(" " + q) { return 3 }
+        return 4
+    }
+
+    /// Japanese singles by English name (tcgcsv category 85 uses English product names and USD prices).
+    /// Optionally narrows to a collector number ("Pikachu 173").
+    func searchJapaneseSingles(query: String, localId: String? = nil, limit: Int) async -> [CatalogItem] {
+        let toks = Self.tokens(query).filter { $0 != "japanese" && $0 != "pokemon" }
+        let wantedNumber = SearchQueryParser.normalizeLocalId(localId)
+        guard !toks.isEmpty || !wantedNumber.isEmpty else { return [] }
+        let all = await index(category: Self.japaneseCategory)
+        var matches = all.filter { entry in
+            guard !entry.product.isSealed else { return false }
+            let hay = Self.tokens(entry.product.name + " " + entry.group.name)
+            let joined = hay.joined(separator: " ")
+            guard toks.allSatisfy({ joined.contains($0) }) else { return false }
+            if !wantedNumber.isEmpty {
+                return SearchQueryParser.normalizeLocalId(entry.product.number) == wantedNumber
+            }
+            return true
+        }
+        let q = toks.joined(separator: " ")
+        matches.sort { a, b in
+            let ra = Self.rank(productName: a.product.name, query: q)
+            let rb = Self.rank(productName: b.product.name, query: q)
+            if ra != rb { return ra < rb }
+            return (a.group.publishedOn ?? "") > (b.group.publishedOn ?? "")
+        }
+        return await itemsWithPrices(category: Self.japaneseCategory, language: .japanese, matches: Array(matches.prefix(limit)))
+    }
+
+    /// Japanese singles whose collector number matches (used for bare-number searches).
+    func searchJapaneseByNumber(_ localId: String, limit: Int) async -> [CatalogItem] {
+        await searchJapaneseSingles(query: "", localId: localId, limit: limit)
+    }
+
+    /// Sealed product search without the Worker. Searches every sealed product in the
+    /// English and Japanese categories, so generic queries ("booster box", "Elite Trainer Box")
+    /// work even when no set name contains the query words. Sets whose name matches the
+    /// query are ranked first.
+    func searchSealed(query: String, limit: Int) async -> [CatalogItem] {
+        let toks = Self.tokens(query).filter { $0 != "sealed" && $0 != "pokemon" }
+        guard !toks.isEmpty else { return [] }
+        let q = toks.joined(separator: " ")
+        var collected: [(category: Int, language: ItemLanguage, group: Group, product: Product, score: Int)] = []
+        for (category, language) in [(Self.englishCategory, ItemLanguage.english), (Self.japaneseCategory, ItemLanguage.japanese)] {
+            let all = await index(category: category)
+            for entry in all where entry.product.isSealed {
+                let hayTokens = Self.tokens(entry.product.name + " " + entry.group.name)
+                let hay = hayTokens.joined(separator: " ")
+                guard toks.allSatisfy({ hay.contains($0) }) else { continue }
+                var score = Self.rank(productName: entry.product.name, query: q)
+                if entry.product.isCodeCard { score += 10 }
+                collected.append((category, language, entry.group, entry.product, score))
+            }
+        }
+        collected.sort { a, b in
+            if a.score != b.score { return a.score < b.score }
+            let pa = a.group.publishedOn ?? "", pb = b.group.publishedOn ?? ""
+            if pa != pb { return pa > pb }
+            return a.product.name < b.product.name
+        }
+        let top = Array(collected.prefix(limit))
+        var out: [CatalogItem] = []
+        for (category, language) in [(Self.englishCategory, ItemLanguage.english), (Self.japaneseCategory, ItemLanguage.japanese)] {
+            let subset = top.filter { $0.category == category }
+            guard !subset.isEmpty else { continue }
+            let items = await itemsWithPrices(category: category, language: language, matches: subset.map { ($0.group, $0.product) })
+            out.append(contentsOf: items)
+        }
+        let order = top.map { "tcgcsv-\($0.category)-\($0.group.groupId)-\($0.product.productId)" }
+        return out.sorted { (order.firstIndex(of: $0.id) ?? 0) < (order.firstIndex(of: $1.id) ?? 0) }
+    }
+
+    /// Looks up a sealed product by UPC / EAN barcode across English and Japanese products.
+    func lookupBarcode(_ code: String) async -> [CatalogItem] {
+        let wanted = Self.normalizeUPC(code)
+        guard wanted.count >= 6 else { return [] }
+        var out: [CatalogItem] = []
+        for (category, language) in [(Self.englishCategory, ItemLanguage.english), (Self.japaneseCategory, ItemLanguage.japanese)] {
+            let all = await index(category: category)
+            let matches = all.filter { entry in
+                guard let upc = entry.product.upc else { return false }
+                // Some rows list several codes separated by commas.
+                return upc.split(whereSeparator: { $0 == "," || $0 == ";" }).contains { Self.normalizeUPC(String($0)) == wanted }
+                    || Self.normalizeUPC(upc) == wanted
+            }.map { ($0.group, $0.product) }
+            if !matches.isEmpty {
+                out.append(contentsOf: await itemsWithPrices(category: category, language: language, matches: matches))
             }
         }
         return out

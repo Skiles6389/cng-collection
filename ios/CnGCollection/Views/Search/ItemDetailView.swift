@@ -59,7 +59,7 @@ struct ItemDetailView: View {
             cardNumber: initialItem.cardNumber,
             language: initialItem.language,
             category: initialItem.category,
-            grade: initialItem.category == .sealed ? nil : (compsGraded ? compsLabel : (rawCondition == .nearMint ? "Raw" : rawCondition.displayName))
+            grade: initialItem.category == .sealed ? nil : (compsGraded ? compsLabel : (rawCondition == .nearMint ? "Raw" : rawCondition.rawValue))
         )
     }
 

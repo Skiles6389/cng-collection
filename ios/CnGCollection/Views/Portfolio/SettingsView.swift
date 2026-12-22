@@ -4,6 +4,8 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var workerURL: String = PricingAPIClient.shared.workerBaseURLString
     @AppStorage("cng_default_sort") private var defaultSortRaw: String = PortfolioSortOption.valueDesc.rawValue
+    /// Local draft so Cancel discards an unsaved sort change.
+    @State private var draftSortRaw: String = PortfolioSortOption.valueDesc.rawValue
 
     var body: some View {
         NavigationStack {
@@ -46,7 +48,7 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Picker("Default Portfolio Sort", selection: $defaultSortRaw) {
+                    Picker("Default Portfolio Sort", selection: $draftSortRaw) {
                         ForEach(PortfolioSortOption.allCases) { option in
                             Text(option.rawValue).tag(option.rawValue)
                         }
@@ -71,6 +73,7 @@ struct SettingsView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         PricingAPIClient.shared.workerBaseURLString = workerURL
+                        defaultSortRaw = draftSortRaw
                         dismiss()
                     }
                     .fontWeight(.bold)
@@ -79,5 +82,6 @@ struct SettingsView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .onAppear { draftSortRaw = defaultSortRaw }
     }
 }

@@ -69,6 +69,13 @@ enum PriceFormatter {
         return prefix + usd(abs(value))
     }
 
+    /// P&L percentage, or an em dash when there is no cost basis to compare against
+    /// (a $0.00 cost basis would otherwise always read "+0.0%").
+    static func gainPercent(_ value: Double, costBasis: Double) -> String {
+        guard costBasis > 0 else { return "—" }
+        return signedPercent(value)
+    }
+
     static func signedPercent(_ value: Double) -> String {
         let prefix = value >= 0 ? "+" : ""
         return String(format: "%@%.1f%%", prefix, value)

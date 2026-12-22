@@ -78,16 +78,240 @@ final class PricingAPIClient {
                         return decoded.items
                     }
                 } catch {
-                    // Fall through to direct TCGdex fallback
+                    // Fall through to direct TCGdex / tcgcsv fallback
                 }
             }
+        }
+
+        let parsed = SearchQueryParser.parse(trimmed)
+
+        // Barcode typed or scanned: UPC lookup first, then sealed text search.
+        if let barcode = parsed.barcode {
+            let hits = await TcgcsvClient.shared.lookupBarcode(barcode)
+            if !hits.isEmpty { return Array(hits.prefix(limit)) }
+            if type == .sealed { return [] }
         }
 
         if type == .sealed {
             return await TcgcsvClient.shared.searchSealed(query: trimmed, limit: limit)
         }
-        let fallback = try await searchTcgDexFallback(query: trimmed, type: type, limit: limit)
-        return await Self.enrichMissingPrices(fallback)
+
+        let tracker = FetchTracker()
+        var english: [CatalogItem] = []
+        var japanese: [CatalogItem] = []
+
+        if type == .all || type == .english {
+            english = await searchEnglish(parsed, limit: limit, tracker: tracker)
+        }
+        if type == .all || type == .japanese {
+            japanese = await searchJapanese(parsed, limit: limit, tracker: tracker)
+        }
+
+        var combined: [CatalogItem]
+        if type == .all {
+            combined = Self.interleave(english, japanese, limit: limit)
+        } else {
+            combined = Array((type == .japanese ? japanese : english).prefix(limit))
+        }
+        combined = combined.filter { !PocketCardFilter.isPocketCatalogItem($0) }
+
+        // Nothing found and at least one request failed: surface the failure instead of "No matches".
+        if combined.isEmpty, tracker.failures > 0, tracker.successes == 0 {
+            throw tracker.lastError ?? PricingAPIError.decodingFailed
+        }
+        return await Self.enrichMissingPrices(combined)
+    }
+
+    /// Alternates English and Japanese results so a long English list can't crowd out Japanese cards.
+    static func interleave(_ a: [CatalogItem], _ b: [CatalogItem], limit: Int) -> [CatalogItem] {
+        var out: [CatalogItem] = []
+        var seen = Set<String>()
+        var i = 0
+        while out.count < limit, i < a.count || i < b.count {
+            if i < a.count, seen.insert(a[i].id).inserted { out.append(a[i]) }
+            if out.count < limit, i < b.count, seen.insert(b[i].id).inserted { out.append(b[i]) }
+            i += 1
+        }
+        return out
+    }
+
+    final class FetchTracker {
+        var successes = 0
+        var failures = 0
+        var lastError: Error?
+    }
+
+    /// GET returning decoded brief cards; records success/failure so callers can distinguish
+    /// "no matches" from "network failed".
+    private func fetchBrief(language: ItemLanguage, queryItems: [URLQueryItem], tracker: FetchTracker) async -> [CatalogItem] {
+        var comps = URLComponents(string: "https://api.tcgdex.net/v2/\(language.rawValue)/cards")
+        comps?.queryItems = queryItems
+        guard let url = comps?.url else { return [] }
+        do {
+            let data = try await fetchData(url: url)
+            let items = try Self.decodeTcgDexBriefList(data, language: language)
+            tracker.successes += 1
+            return items.filter { !PocketCardFilter.isPocketCatalogItem($0) }
+        } catch {
+            tracker.failures += 1
+            tracker.lastError = error
+            return []
+        }
+    }
+
+    private static func exactLocalId(_ items: [CatalogItem], _ localId: String) -> [CatalogItem] {
+        let wanted = SearchQueryParser.normalizeLocalId(localId)
+        return items.filter { SearchQueryParser.normalizeLocalId($0.cardNumber) == wanted }
+    }
+
+    /// Looks up a full TCGdex card id ("bw8-134"). Tries the preferred language first, then the other.
+    private func lookupCardId(_ cardId: String, languages: [ItemLanguage], tracker: FetchTracker) async -> [CatalogItem] {
+        for lang in languages {
+            do {
+                if let detail = try await fetchTcgDexDetail(cardId: cardId, language: lang) {
+                    tracker.successes += 1
+                    if PocketCardFilter.isPocketCard(cardId: cardId, image: detail.imageUrl) { continue }
+                    return [detail.asCatalogItem()]
+                }
+            } catch PricingAPIError.httpError(let code) where code == 404 {
+                tracker.successes += 1
+            } catch {
+                tracker.failures += 1
+                tracker.lastError = error
+            }
+        }
+        return []
+    }
+
+    /// Cards of every set whose name matches the query ("Plasma Storm", "151", "Evolving Skies").
+    private func searchBySetName(_ name: String, language: ItemLanguage, limit: Int, tracker: FetchTracker) async -> [CatalogItem] {
+        var comps = URLComponents(string: "https://api.tcgdex.net/v2/\(language.rawValue)/sets")
+        comps?.queryItems = [URLQueryItem(name: "name", value: name)]
+        guard let url = comps?.url else { return [] }
+        struct SetBrief: Decodable { let id: String; let name: String }
+        let sets: [SetBrief]
+        do {
+            let data = try await fetchData(url: url)
+            sets = try JSONDecoder().decode([SetBrief].self, from: data)
+            tracker.successes += 1
+        } catch {
+            tracker.failures += 1
+            tracker.lastError = error
+            return []
+        }
+        var out: [CatalogItem] = []
+        for set in sets.prefix(3) {
+            if language == .english, PocketCardFilter.isPocketSetId(set.id) { continue }
+            guard let setURL = URL(string: "https://api.tcgdex.net/v2/\(language.rawValue)/sets/\(set.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? set.id)") else { continue }
+            do {
+                let data = try await fetchData(url: setURL)
+                tracker.successes += 1
+                guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let cards = root["cards"] as? [[String: Any]] else { continue }
+                let cardsData = try JSONSerialization.data(withJSONObject: cards)
+                let items = try Self.decodeTcgDexBriefList(cardsData, language: language)
+                out.append(contentsOf: items.map { Self.withSetName($0, setName: set.name, setCode: set.id.uppercased()) })
+            } catch {
+                tracker.failures += 1
+                tracker.lastError = error
+            }
+            if out.count >= limit { break }
+        }
+        return Array(out.prefix(limit))
+    }
+
+    static func withSetName(_ item: CatalogItem, setName: String, setCode: String) -> CatalogItem {
+        CatalogItem(
+            id: item.id, name: item.name, setName: setName, setCode: setCode,
+            cardNumber: item.cardNumber, language: item.language, category: item.category,
+            imageUrl: item.imageUrl, marketPrice: item.marketPrice, variants: item.variants,
+            source: item.source, updatedAt: item.updatedAt,
+            ebayQuery: EbaySoldURLBuilder.buildQuery(name: item.name, setName: setName, cardNumber: item.cardNumber, language: item.language, category: item.category)
+        )
+    }
+
+    private func searchEnglish(_ parsed: ParsedSearchQuery, limit: Int, tracker: FetchTracker) async -> [CatalogItem] {
+        if let cardId = parsed.cardId {
+            return await lookupCardId(cardId, languages: [.english, .japanese], tracker: tracker)
+        }
+        // Bare collector number: "134" or "134/135".
+        if parsed.name.isEmpty, let localId = parsed.localId {
+            let byNumber = Self.exactLocalId(await fetchBrief(language: .english, queryItems: [URLQueryItem(name: "localId", value: localId)], tracker: tracker), localId)
+            return Array(byNumber.prefix(limit))
+        }
+        // Bare number without a slash ("134") is also a possible set name ("151").
+        let rawIsNumber = !parsed.raw.isEmpty && parsed.raw.allSatisfy { $0.isNumber }
+        if rawIsNumber {
+            let byNumber = Self.exactLocalId(await fetchBrief(language: .english, queryItems: [URLQueryItem(name: "localId", value: parsed.raw)], tracker: tracker), parsed.raw)
+            let bySet = await searchBySetName(parsed.raw, language: .english, limit: limit, tracker: tracker)
+            return Array((bySet + byNumber).prefix(limit))
+        }
+
+        let name = parsed.name.isEmpty ? parsed.raw : parsed.name
+        if let localId = parsed.localId {
+            // Name + collector number, e.g. scanner output "Charizard ex 199/165".
+            let narrowed = Self.exactLocalId(
+                await fetchBrief(language: .english, queryItems: [URLQueryItem(name: "name", value: name), URLQueryItem(name: "localId", value: localId)], tracker: tracker),
+                localId
+            )
+            if !narrowed.isEmpty { return Array(narrowed.prefix(limit)) }
+            // Clean fallback: name only.
+        }
+        let byName = await fetchBrief(language: .english, queryItems: [URLQueryItem(name: "name", value: name)], tracker: tracker)
+        if !byName.isEmpty { return Array(byName.prefix(limit)) }
+        // Set-name search ("Plasma Storm", "Evolving Skies").
+        if parsed.localId == nil {
+            return await searchBySetName(name, language: .english, limit: limit, tracker: tracker)
+        }
+        return []
+    }
+
+    private func searchJapanese(_ parsed: ParsedSearchQuery, limit: Int, tracker: FetchTracker) async -> [CatalogItem] {
+        if let cardId = parsed.cardId {
+            return await lookupCardId(cardId, languages: [.japanese, .english], tracker: tracker).filter { $0.language == .japanese }
+        }
+        let japaneseScript = CardOCRParser.containsJapaneseScript(parsed.raw)
+
+        if parsed.name.isEmpty, let localId = parsed.localId {
+            let byNumber = Self.exactLocalId(await fetchBrief(language: .japanese, queryItems: [URLQueryItem(name: "localId", value: localId)], tracker: tracker), localId)
+            if !byNumber.isEmpty { return Array(byNumber.prefix(limit)) }
+            return await TcgcsvClient.shared.searchJapaneseByNumber(localId, limit: limit)
+        }
+        let rawIsNumber = !parsed.raw.isEmpty && parsed.raw.allSatisfy { $0.isNumber }
+        if rawIsNumber {
+            let byNumber = Self.exactLocalId(await fetchBrief(language: .japanese, queryItems: [URLQueryItem(name: "localId", value: parsed.raw)], tracker: tracker), parsed.raw)
+            let tcg = byNumber.isEmpty ? await TcgcsvClient.shared.searchJapaneseByNumber(parsed.raw, limit: limit) : byNumber
+            return Array(tcg.prefix(limit))
+        }
+
+        let name = parsed.name.isEmpty ? parsed.raw : parsed.name
+
+        if japaneseScript {
+            // TCGdex Japanese catalog uses Japanese card names.
+            if let localId = parsed.localId {
+                let narrowed = Self.exactLocalId(
+                    await fetchBrief(language: .japanese, queryItems: [URLQueryItem(name: "name", value: name), URLQueryItem(name: "localId", value: localId)], tracker: tracker),
+                    localId
+                )
+                if !narrowed.isEmpty { return Array(narrowed.prefix(limit)) }
+            }
+            let byName = await fetchBrief(language: .japanese, queryItems: [URLQueryItem(name: "name", value: name)], tracker: tracker)
+            if !byName.isEmpty { return Array(byName.prefix(limit)) }
+            if parsed.localId == nil {
+                return await searchBySetName(name, language: .japanese, limit: limit, tracker: tracker)
+            }
+            return []
+        }
+
+        // English query on the Japanese filter: tcgcsv category 85 has English names and USD prices.
+        if let localId = parsed.localId {
+            let narrowed = await TcgcsvClient.shared.searchJapaneseSingles(query: name, localId: localId, limit: limit)
+            if !narrowed.isEmpty { return narrowed }
+        }
+        let tcgcsv = await TcgcsvClient.shared.searchJapaneseSingles(query: name, localId: nil, limit: limit)
+        if !tcgcsv.isEmpty { return tcgcsv }
+        // Some Japanese TCGdex cards do have English names (e.g. "Lugia", "Umbreon").
+        return Array((await fetchBrief(language: .japanese, queryItems: [URLQueryItem(name: "name", value: name)], tracker: tracker)).prefix(limit))
     }
 
     /// TCGdex search results are brief (no prices). Fill in live market prices by
@@ -174,8 +398,13 @@ final class PricingAPIClient {
         }
 
         // Day-1 fallback when Worker isn't configured yet: fetch popular chase cards from TCGdex
-        let popular = (try? await searchTcgDexFallback(query: "Charizard", type: .english, limit: 10)) ?? []
-        let movers = popular.map { item in
+        let tracker = FetchTracker()
+        let popular = await fetchBrief(language: .english, queryItems: [URLQueryItem(name: "name", value: "Charizard")], tracker: tracker)
+        if popular.isEmpty, tracker.failures > 0 {
+            throw tracker.lastError ?? PricingAPIError.decodingFailed
+        }
+        let enriched = await Self.enrichMissingPrices(Array(popular.prefix(10)))
+        let movers = enriched.map { item in
             MoverItem(
                 id: item.id,
                 name: item.name,
@@ -206,38 +435,6 @@ final class PricingAPIClient {
     }
 
     // MARK: - Direct TCGdex Fallback
-
-    private func searchTcgDexFallback(query: String, type: SearchFilterType, limit: Int) async throws -> [CatalogItem] {
-        // TCGdex covers English and Japanese singles directly with zero API key
-        if type == .sealed {
-            return []
-        }
-
-        var languages: [ItemLanguage] = []
-        switch type {
-        case .all:
-            languages = [.english, .japanese]
-        case .english:
-            languages = [.english]
-        case .japanese:
-            languages = [.japanese]
-        case .sealed:
-            return []
-        }
-
-        var results: [CatalogItem] = []
-        for lang in languages {
-            var comps = URLComponents(string: "https://api.tcgdex.net/v2/\(lang.rawValue)/cards")
-            comps?.queryItems = [URLQueryItem(name: "name", value: query)]
-            guard let url = comps?.url else { continue }
-            if let data = try? await fetchData(url: url),
-               let items = try? Self.decodeTcgDexBriefList(data, language: lang) {
-                results.append(contentsOf: items.prefix(limit))
-            }
-        }
-
-        return Array(results.prefix(limit))
-    }
 
     private func fetchTcgDexDetail(cardId: String, language: ItemLanguage) async throws -> CatalogItemDetail? {
         let encoded = cardId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cardId

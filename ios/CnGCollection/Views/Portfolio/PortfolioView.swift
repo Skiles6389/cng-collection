@@ -14,6 +14,7 @@ struct PortfolioView: View {
     @State private var showSettings: Bool = false
     @State private var editingItem: OwnedItem? = nil
     @State private var didAutoRefresh: Bool = false
+    @State private var pendingDelete: OwnedItem? = nil
 
     private var summary: PortfolioSummary {
         PortfolioMath.summarize(items: items)
@@ -102,6 +103,23 @@ struct PortfolioView: View {
                 }
             }
             .searchable(text: $searchText, prompt: "Filter your collection")
+            .refreshable {
+                await refreshAllPrices()
+            }
+            .confirmationDialog(
+                "Remove this holding?",
+                isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+                titleVisibility: .visible,
+                presenting: pendingDelete
+            ) { item in
+                Button("Remove", role: .destructive) {
+                    deleteItem(item)
+                    pendingDelete = nil
+                }
+                Button("Cancel", role: .cancel) { pendingDelete = nil }
+            } message: { item in
+                Text(item.name)
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
@@ -197,7 +215,7 @@ struct PortfolioView: View {
                         Text(PriceFormatter.signedUSD(summary.unrealizedGain))
                             .font(.subheadline.weight(.bold).monospacedDigit())
                             .foregroundStyle(summary.unrealizedGain >= 0 ? CollectorTheme.emerald : CollectorTheme.crimson)
-                        Text(PriceFormatter.signedPercent(summary.unrealizedGainPercent))
+                        Text(PriceFormatter.gainPercent(summary.unrealizedGainPercent, costBasis: summary.totalCostBasis))
                             .font(.caption2.weight(.bold).monospacedDigit())
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
@@ -350,7 +368,7 @@ struct PortfolioView: View {
                 }
 
                 let gain = item.unrealizedGain
-                Text("\(PriceFormatter.signedUSD(gain)) (\(PriceFormatter.signedPercent(item.unrealizedGainPercent)))")
+                Text("\(PriceFormatter.signedUSD(gain)) (\(PriceFormatter.gainPercent(item.unrealizedGainPercent, costBasis: item.totalCostBasis)))")
                     .font(.caption2.weight(.semibold).monospacedDigit())
                     .foregroundStyle(gain >= 0 ? CollectorTheme.emerald : CollectorTheme.crimson)
             }

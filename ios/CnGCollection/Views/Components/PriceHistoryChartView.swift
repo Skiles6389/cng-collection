@@ -140,7 +140,17 @@ struct PriceHistoryChartView: View {
     /// so the line spans the selected timeframe instead of floating at the right edge.
     private var linePoints: [ChartPoint] {
         var pts = plottedPoints
-        guard let first = pts.first else { return pts }
+        guard let first = pts.first else {
+            // Every snapshot is older than the selected window: carry the latest known
+            // value across the whole window instead of showing an empty chart.
+            if let prior = points.filter({ $0.date < domain.lowerBound }).max(by: { $0.date < $1.date }) {
+                return [
+                    ChartPoint(id: "carry-" + prior.id, date: domain.lowerBound, value: prior.value),
+                    ChartPoint(id: "now-" + prior.id, date: domain.upperBound, value: prior.value),
+                ]
+            }
+            return pts
+        }
         if first.date > domain.lowerBound,
            let prior = points.filter({ $0.date < first.date }).max(by: { $0.date < $1.date }) {
             pts.insert(ChartPoint(id: "carry-" + prior.id, date: domain.lowerBound, value: prior.value), at: 0)
@@ -197,7 +207,7 @@ struct PriceHistoryChartView: View {
                 }
             }
 
-            if plottedPoints.isEmpty {
+            if linePoints.isEmpty {
                 VStack(spacing: 6) {
                     Image(systemName: "chart.xyaxis.line")
                         .font(.title3)

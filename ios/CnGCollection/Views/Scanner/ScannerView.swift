@@ -93,17 +93,23 @@ struct ScannerView: View {
 
     private var noCameraPlaceholder: some View {
         VStack(spacing: 12) {
-            Image(systemName: "camera.viewfinder")
+            Image(systemName: cameraController.isCameraAvailable ? "camera.badge.ellipsis" : "camera.viewfinder")
                 .font(.system(size: 54))
                 .foregroundStyle(CollectorTheme.emerald)
-            Text("Camera Ready on iPhone")
+            Text(cameraController.cameraStatusTitle)
                 .font(.headline)
                 .foregroundStyle(CollectorTheme.textPrimary)
-            Text("On-device Vision OCR & barcode scanning works with your iPhone camera or any card photo from your library.")
+            Text(cameraController.cameraStatusMessage)
                 .font(.caption)
                 .foregroundStyle(CollectorTheme.textSecondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
+            if cameraController.isCameraAvailable && cameraController.permissionDenied,
+               let url = URL(string: UIApplication.openSettingsURLString) {
+                Link("Open Settings", destination: url)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(CollectorTheme.accent)
+            }
         }
     }
 
@@ -146,7 +152,7 @@ struct ScannerView: View {
                     }
                 }
             }
-            .disabled(isScanning || !cameraController.isCameraAvailable)
+            .disabled(isScanning || !cameraController.isCameraAvailable || !cameraController.isAuthorized)
 
             Button {
                 cameraController.toggleTorch()
@@ -232,14 +238,32 @@ struct ScannerView: View {
         let parsed = CardOCRParser.parse(lines: lines, barcode: barcode)
         lastScan = parsed
 
-        if parsed.searchQuery.isEmpty {
+        if let code = parsed.barcode, SearchQueryParser.isBarcode(code) {
+            // A detected UPC/EAN takes priority over whatever text is printed on the box.
+            statusBanner = "Looking up barcode \(code)..."
+            var matches = await TcgcsvClient.shared.lookupBarcode(code)
+            if matches.isEmpty {
+                // Fall back to sealed text search using the words read from the packaging.
+                let text = [parsed.probableName].compactMap { $0 }.joined(separator: " ")
+                if !text.isEmpty {
+                    matches = await TcgcsvClient.shared.searchSealed(query: text, limit: 15)
+                }
+            }
+            scanMatches = matches
+            statusBanner = matches.isEmpty ? "No product found for barcode \(code)." : nil
+        } else if parsed.searchQuery.isEmpty {
             statusBanner = "Couldn't read text — hold closer or use Photos."
             scanMatches = []
         } else {
             statusBanner = "Searching \"\(parsed.searchQuery)\"..."
             let filter: SearchFilterType = parsed.detectedLanguage == .japanese ? .japanese : .all
-            scanMatches = (try? await PricingAPIClient.shared.search(query: parsed.searchQuery, type: filter, limit: 15)) ?? []
-            statusBanner = nil
+            do {
+                scanMatches = try await PricingAPIClient.shared.search(query: parsed.searchQuery, type: filter, limit: 15)
+                statusBanner = nil
+            } catch {
+                scanMatches = []
+                statusBanner = "Search failed — check your connection and try again."
+            }
         }
         showResultsSheet = true
     }
@@ -272,12 +296,30 @@ final class CameraCaptureController: NSObject, ObservableObject, AVCapturePhotoC
     @Published var isAuthorized = false
     @Published var isCameraAvailable = false
     @Published var isTorchOn = false
+    @Published var permissionDenied = false
+    /// Set once the first availability check ran, so the placeholder doesn't flash "unavailable" on launch.
+    @Published var didCheckAvailability = false
+
+    var cameraStatusTitle: String {
+        if !didCheckAvailability { return "Starting Camera…" }
+        if !isCameraAvailable { return "Camera Unavailable" }
+        if permissionDenied { return "Camera Access Denied" }
+        return "Starting Camera…"
+    }
+
+    var cameraStatusMessage: String {
+        if !didCheckAvailability { return "Checking camera access." }
+        if !isCameraAvailable { return "This device has no camera available. Pick a card photo from your library to scan it." }
+        if permissionDenied { return "Camera access denied — enable camera access for CnG Collection in Settings, or pick a card photo from your library." }
+        return "Waiting for camera permission. You can also pick a card photo from your library."
+    }
 
     private let photoOutput = AVCapturePhotoOutput()
     private var captureCompletion: ((UIImage?) -> Void)?
     private var isConfigured = false
 
     func startIfAuthorized() {
+        didCheckAvailability = true
         guard AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) != nil else {
             isCameraAvailable = false
             return
@@ -287,16 +329,19 @@ final class CameraCaptureController: NSObject, ObservableObject, AVCapturePhotoC
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
             isAuthorized = true
+            permissionDenied = false
             configureAndStart()
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .video) { granted in
                 DispatchQueue.main.async {
                     self.isAuthorized = granted
+                    self.permissionDenied = !granted
                     if granted { self.configureAndStart() }
                 }
             }
         default:
             isAuthorized = false
+            permissionDenied = true
         }
     }
 
