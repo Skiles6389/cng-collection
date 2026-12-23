@@ -85,9 +85,6 @@ struct ScannerView: View {
                 scanResultsSheet
                     .presentationDetents([.medium, .large])
             }
-            .sheet(item: $itemToAdd) { item in
-                AddItemSheet(catalogItem: item)
-            }
         }
     }
 
@@ -220,6 +217,11 @@ struct ScannerView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { showResultsSheet = false }
                 }
+            }
+            // Presented from inside the results sheet: a sibling .sheet on ScannerView can't appear
+            // while the results sheet is showing.
+            .sheet(item: $itemToAdd) { item in
+                AddItemSheet(catalogItem: item)
             }
         }
     }

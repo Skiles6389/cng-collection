@@ -20,6 +20,13 @@ import {
   pickPrimaryMarketPrice
 } from "../utils/classify.js";
 import { buildEbayQuery } from "../utils/ebay.js";
+import {
+  isPocketCatalogItem,
+  nameMatches,
+  normalizeLocalId,
+  parseSearchQuery,
+  type ParsedSearchQuery
+} from "../utils/searchQuery.js";
 import { appendDailySnapshot, computeDailyChange, todayIsoDate } from "../utils/history.js";
 
 const TCGDEX_BASE = "https://api.tcgdex.net/v2";
@@ -184,6 +191,38 @@ export function filterCatalogItems(
     .slice(0, Math.max(1, Math.min(limit, 50)));
 }
 
+function isPocketCardId(cardId: string, image?: string | null): boolean {
+  return isPocketCatalogItem({ id: `tcgdex-en-${cardId}`, imageUrl: image ?? null });
+}
+
+function rankBySetHint(items: CatalogItem[], hint: string | null): CatalogItem[] {
+  if (!hint) return items;
+  const h = hint.toLowerCase();
+  const inSet = (item: CatalogItem) => {
+    const parts = item.id.split("-");
+    if (parts.length < 3) return false;
+    return parts.slice(2).join("-").toLowerCase().startsWith(`${h}-`);
+  };
+  return [...items.filter(inSet), ...items.filter((i) => !inSet(i))];
+}
+
+/** Alternates English and Japanese results so one language can't crowd out the other. */
+export function interleave<T extends { id: string }>(a: T[], b: T[]): T[] {
+  const out: T[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if (i < a.length && !seen.has(a[i].id)) {
+      seen.add(a[i].id);
+      out.push(a[i]);
+    }
+    if (i < b.length && !seen.has(b[i].id)) {
+      seen.add(b[i].id);
+      out.push(b[i]);
+    }
+  }
+  return out;
+}
+
 export class FreeTcgProvider implements PricingProvider {
   public readonly name = "free-tcgdex-tcgcsv";
   private readonly fetchImpl: FetchLike;
@@ -277,9 +316,102 @@ export class FreeTcgProvider implements PricingProvider {
       .map((c) => normalizeTcgDexBrief(c, language, updatedAt));
   }
 
+  private async fetchDexBriefs(language: ItemLanguage, params: Record<string, string>): Promise<CatalogItem[]> {
+    const qs = new URLSearchParams(params).toString();
+    const cards = await this.fetchJson<TcgDexCardBrief[]>(`${TCGDEX_BASE}/${language}/cards?${qs}`);
+    if (!Array.isArray(cards)) return [];
+    const updatedAt = new Date().toISOString();
+    return cards.map((c) => normalizeTcgDexBrief(c, language, updatedAt)).filter((c) => !isPocketCatalogItem(c));
+  }
+
+  private async fetchDexCardById(cardId: string, languages: ItemLanguage[]): Promise<CatalogItem[]> {
+    for (const language of languages) {
+      const detail = await this.fetchJson<TcgDexCardDetail>(
+        `${TCGDEX_BASE}/${language}/cards/${encodeURIComponent(cardId)}`
+      );
+      if (!detail || !detail.id) continue;
+      if (isPocketCardId(cardId, detail.image)) continue;
+      const updatedAt = new Date().toISOString();
+      const item = normalizeTcgDexBrief(detail, language, updatedAt);
+      if (detail.set?.name) {
+        item.setName = detail.set.name;
+      }
+      return [item];
+    }
+    return [];
+  }
+
+  private exactNumber(items: CatalogItem[], localId: string): CatalogItem[] {
+    const wanted = normalizeLocalId(localId);
+    return items.filter((i) => normalizeLocalId(i.cardNumber) === wanted);
+  }
+
+  /**
+   * TCGdex lookup for one language that understands name + collector number, promo numbers,
+   * card ids and bare numbers (parity with the iOS PricingAPIClient fallback).
+   */
+  private async searchDexParsed(
+    parsed: ParsedSearchQuery,
+    language: ItemLanguage,
+    limit: number
+  ): Promise<CatalogItem[]> {
+    if (parsed.cardId) {
+      const languages: ItemLanguage[] = language === "ja" ? ["ja", "en"] : ["en", "ja"];
+      for (const id of [parsed.cardId, ...parsed.alternateCardIds]) {
+        let found = await this.fetchDexCardById(id, languages);
+        if (language === "ja") found = found.filter((i) => i.language === "ja");
+        if (found.length > 0) {
+          if (parsed.name) {
+            const matching = found.filter((i) => nameMatches(i.name, parsed.name));
+            if (matching.length > 0) return matching;
+          }
+          return found;
+        }
+      }
+      if (parsed.localId && /^(svp|mep|swshp|smp|xyp|bwp|dpp|hgssp)-/i.test(parsed.cardId)) {
+        return this.exactNumber(await this.fetchDexBriefs(language, { localId: parsed.localId }), parsed.localId).slice(0, limit);
+      }
+      return [];
+    }
+
+    if (!parsed.name && parsed.localId) {
+      const byNumber = this.exactNumber(
+        await this.fetchDexBriefs(language, { localId: parsed.localId }),
+        parsed.localId
+      );
+      return rankBySetHint(byNumber, parsed.setHint).slice(0, limit);
+    }
+
+    const rawIsNumber = parsed.raw.length > 0 && /^\d+$/.test(parsed.raw);
+    if (rawIsNumber) {
+      return this.exactNumber(await this.fetchDexBriefs(language, { localId: parsed.raw }), parsed.raw).slice(0, limit);
+    }
+
+    const name = parsed.name || parsed.raw;
+    if (parsed.localId) {
+      // 1. name + localId
+      const narrowed = this.exactNumber(
+        await this.fetchDexBriefs(language, { name, localId: parsed.localId }),
+        parsed.localId
+      );
+      if (narrowed.length > 0) return narrowed.slice(0, limit);
+      // 2. localId only, filtered by hyphen/space-insensitive name ("Mewtwo GX" == "Mewtwo-GX")
+      const byNumber = this.exactNumber(
+        await this.fetchDexBriefs(language, { localId: parsed.localId }),
+        parsed.localId
+      ).filter((i) => nameMatches(i.name, name));
+      if (byNumber.length > 0) return byNumber.slice(0, limit);
+    }
+    // 3. name only
+    return (await this.fetchDexBriefs(language, { name })).slice(0, limit);
+  }
+
   async search(params: SearchParams, env: WorkerEnv): Promise<CatalogItem[]> {
     const query = params.query.trim();
     const limit = Math.max(1, Math.min(params.limit || 30, 50));
+    if (!query) return [];
+    const parsed = parseSearchQuery(query);
+    if (parsed.punctuationOnly) return [];
 
     // 1. Load featured tcgcsv groups (fast priced English singles, Japanese singles & sealed)
     const groupPromises: Promise<CatalogItem[]>[] = [];
@@ -299,38 +431,42 @@ export class FreeTcgProvider implements PricingProvider {
     }
 
     const tcgCsvBatches = await Promise.all(groupPromises);
-    const tcgCsvMatches = filterCatalogItems(
-      tcgCsvBatches.flat(),
-      query,
-      params.type,
-      limit
-    );
+    // Match featured products on the name portion ("Charizard ex 199/165" -> "Charizard ex"),
+    // then narrow to the collector number when one was given.
+    const featuredQuery = parsed.barcode ? query : parsed.name;
+    let tcgCsvMatches =
+      parsed.barcode || (!featuredQuery && parsed.localId)
+        ? []
+        : filterCatalogItems(tcgCsvBatches.flat(), featuredQuery, params.type, limit * 2);
+    if (parsed.localId) {
+      const wanted = normalizeLocalId(parsed.localId);
+      tcgCsvMatches = tcgCsvMatches.filter((i) => normalizeLocalId(i.cardNumber) === wanted);
+    }
+    tcgCsvMatches = tcgCsvMatches.filter((i) => !isPocketCatalogItem(i)).slice(0, limit);
 
     // Sort priced items first, higher market value first for cleaner collector results
     tcgCsvMatches.sort((a, b) => (b.marketPrice ?? -1) - (a.marketPrice ?? -1));
 
-    if (params.type === "sealed" || tcgCsvMatches.length >= limit || !query) {
+    if (params.type === "sealed" || tcgCsvMatches.length >= limit) {
       return tcgCsvMatches.slice(0, limit);
     }
 
     // 2. Supplement with TCGdex for broad English & Japanese card catalog coverage
-    const remaining = limit - tcgCsvMatches.length;
-    const dexPromises: Promise<CatalogItem[]>[] = [];
-    if (params.type === "all" || params.type === "english") {
-      dexPromises.push(this.searchTcgDex(query, "en", remaining));
-    }
-    if (params.type === "all" || params.type === "japanese") {
-      dexPromises.push(this.searchTcgDex(query, "ja", remaining));
-    }
-
-    const dexResults = (await Promise.all(dexPromises)).flat();
-    const seen = new Set(tcgCsvMatches.map((i) => `${i.language}:${i.name.toLowerCase()}:${i.cardNumber ?? ""}`));
+    const languages: ItemLanguage[] =
+      params.type === "english" ? ["en"] : params.type === "japanese" ? ["ja"] : ["en", "ja"];
+    const dexBatches = await Promise.all(languages.map((lang) => this.searchDexParsed(parsed, lang, limit)));
+    const dexResults =
+      dexBatches.length === 2 ? interleave(dexBatches[0], dexBatches[1]) : dexBatches.flat();
+    const seen = new Set(tcgCsvMatches.map((i) => `${i.language}:${i.name.toLowerCase()}:${normalizeLocalId(i.cardNumber)}`));
+    const seenIds = new Set(tcgCsvMatches.map((i) => i.id));
 
     const merged = [...tcgCsvMatches];
     for (const item of dexResults) {
-      const key = `${item.language}:${item.name.toLowerCase()}:${item.cardNumber ?? ""}`;
-      if (!seen.has(key)) {
+      if (isPocketCatalogItem(item)) continue;
+      const key = `${item.language}:${item.name.toLowerCase()}:${normalizeLocalId(item.cardNumber)}`;
+      if (!seen.has(key) && !seenIds.has(item.id)) {
         seen.add(key);
+        seenIds.add(item.id);
         merged.push(item);
       }
       if (merged.length >= limit) break;

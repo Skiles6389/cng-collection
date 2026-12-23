@@ -190,7 +190,8 @@ struct SearchView: View {
             guard !Task.isCancelled else { return }
             results = found
         } catch {
-            guard !Task.isCancelled else { return }
+            // Cancelled searches (fast typing, switching tabs) must never flash an error banner.
+            guard !Task.isCancelled, !PricingAPIClient.isCancellation(error) else { return }
             results = []
             errorMessage = error.localizedDescription
         }

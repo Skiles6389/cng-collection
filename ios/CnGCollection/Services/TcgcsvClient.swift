@@ -30,7 +30,13 @@ actor TcgcsvClient {
         let imageUrl: String?
         let number: String?
         var upc: String? = nil
-        var isSealed: Bool { number == nil }
+        /// tcgcsv "CardType" / "Card Type" (e.g. "Grass", "Trainer", "Basic Energy"); singles have it, sealed products don't.
+        var cardType: String? = nil
+        /// tcgcsv "HP"; only real cards have it.
+        var hp: String? = nil
+        var isSealed: Bool {
+            TcgcsvClient.isSealedProduct(name: name, number: number, cardType: cardType, hp: hp)
+        }
         /// Digital code cards bundled with sealed products are not collectibles worth listing first.
         var isCodeCard: Bool { name.lowercased().hasPrefix("code card") }
     }
@@ -68,18 +74,53 @@ actor TcgcsvClient {
     }
 
     func products(category: Int, groupId: Int) async -> [Product] {
+        (await loadProducts(category: category, groupId: groupId)) ?? []
+    }
+
+    /// Products of one group, or nil when the download/decoding failed (an empty group returns []).
+    private func loadProducts(category: Int, groupId: Int) async -> [Product]? {
         let key = "\(category)-\(groupId)"
         if let cached = productsCache[key] { return cached }
-        let rows = results(await fetchJSON("https://tcgcsv.com/tcgplayer/\(category)/\(groupId)/products"))
+        guard let json = await fetchJSON("https://tcgcsv.com/tcgplayer/\(category)/\(groupId)/products"),
+              let rows = (json as? [String: Any])?["results"] as? [[String: Any]] else { return nil }
         let products = rows.compactMap { row -> Product? in
             guard let id = TcgDexPricingParser.int(row["productId"]), let name = row["name"] as? String else { return nil }
             let ext = (row["extendedData"] as? [[String: Any]]) ?? []
-            let number = ext.first(where: { ($0["name"] as? String) == "Number" })?["value"] as? String
-            let upc = ext.first(where: { ($0["name"] as? String)?.uppercased() == "UPC" })?["value"] as? String
-            return Product(productId: id, name: name, imageUrl: row["imageUrl"] as? String, number: number, upc: upc)
+            func extValue(_ names: [String]) -> String? {
+                ext.first(where: { entry in names.contains(((entry["name"] as? String) ?? "").lowercased()) })?["value"] as? String
+            }
+            let number = extValue(["number"])
+            let upc = extValue(["upc"])
+            let cardType = extValue(["cardtype", "card type"])
+            let hp = extValue(["hp"])
+            return Product(productId: id, name: name, imageUrl: row["imageUrl"] as? String, number: number, upc: upc, cardType: cardType, hp: hp)
         }
-        if !products.isEmpty { productsCache[key] = products }
+        // Successful responses (including legitimately empty groups) are cached; failures are not.
+        productsCache[key] = products
         return products
+    }
+
+    /// Sealed-product name patterns, mirroring worker/src/utils/classify.ts.
+    static let sealedNamePatterns: [String] = [
+        #"\bbooster\s+box\b"#, #"\bbooster\s+pack\b"#, #"\bbooster\s+bundle\b"#, #"\belite\s+trainer\s+box\b"#,
+        #"\betb\b"#, #"\bblister\b"#, #"\bcollection\s+box\b"#, #"\bpremium\s+collection\b"#, #"\bultra[- ]premium\b"#,
+        #"\bmini\s+tin\b"#, #"\btin\b"#, #"\bbuild\s*&\s*battle\b"#, #"\bstadium\b"#, #"\bcase\b"#, #"\bdisplay\b"#,
+        #"\btheme\s+deck\b"#, #"\bbattle\s+deck\b"#, #"\bleague\s+battle\b"#, #"\bstarter\s+deck\b"#, #"\bsealed\b"#,
+        #"\b3[- ]pack\b"#, #"\bsleeved\s+booster\b"#, #"\bchecklane\b"#, #"\bpokeball\s+tin\b"#, #"\bpok[eé]\s*ball\s+tin\b"#
+    ]
+
+    static func matchesSealedName(_ name: String) -> Bool {
+        sealedNamePatterns.contains { name.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil }
+    }
+
+    /// A product is a single when it has a collector Number, a CardType or HP (older Japanese/English
+    /// singles often lack the Number field). Otherwise it is sealed only if its name matches a sealed-product pattern.
+    static func isSealedProduct(name: String, number: String?, cardType: String?, hp: String?) -> Bool {
+        if let number, !number.trimmingCharacters(in: .whitespaces).isEmpty { return false }
+        if let cardType, !cardType.trimmingCharacters(in: .whitespaces).isEmpty { return false }
+        if let hp, !hp.trimmingCharacters(in: .whitespaces).isEmpty { return false }
+        // No card attributes: sealed only when the name looks like a sealed product (worker parity).
+        return matchesSealedName(name)
     }
 
     func prices(category: Int, groupId: Int) async -> [PriceRow] {
@@ -177,21 +218,40 @@ actor TcgcsvClient {
 
     // MARK: - Catalog-wide index
 
+    private var indexInFlight: [Int: Task<[(group: Group, product: Product)], Never>] = [:]
+
+    /// Only a fully downloaded index (every group fetched, including legitimately empty ones) may be cached,
+    /// so a transient network failure is retried on the next search instead of hiding products for the session.
+    static func shouldCacheIndex(failedGroups: Int, productCount: Int) -> Bool {
+        failedGroups == 0 && productCount > 0
+    }
+
     /// Loads every product in a category with bounded concurrency (responses are cached per group).
+    /// Concurrent callers share one in-flight download instead of downloading the catalog twice.
     func index(category: Int) async -> [(group: Group, product: Product)] {
         if let cached = categoryIndex[category] { return cached }
+        if let running = indexInFlight[category] { return await running.value }
+        let task = Task { await self.buildIndex(category: category) }
+        indexInFlight[category] = task
+        let result = await task.value
+        indexInFlight[category] = nil
+        return result
+    }
+
+    private func buildIndex(category: Int) async -> [(group: Group, product: Product)] {
         let all = await groups(category: category)
         guard !all.isEmpty else { return [] }
         var byGroup: [Int: [Product]] = [:]
-        await withTaskGroup(of: (Int, [Product]).self) { taskGroup in
+        var failedGroups = 0
+        await withTaskGroup(of: (Int, [Product]?).self) { taskGroup in
             var iterator = all.makeIterator()
             func addNext() {
                 guard let g = iterator.next() else { return }
-                taskGroup.addTask { (g.groupId, await self.products(category: category, groupId: g.groupId)) }
+                taskGroup.addTask { (g.groupId, await self.loadProducts(category: category, groupId: g.groupId)) }
             }
             for _ in 0..<8 { addNext() }
             while let (gid, prods) = await taskGroup.next() {
-                byGroup[gid] = prods
+                if let prods { byGroup[gid] = prods } else { failedGroups += 1 }
                 addNext()
             }
         }
@@ -199,8 +259,7 @@ actor TcgcsvClient {
         for g in all {
             for p in byGroup[g.groupId] ?? [] { out.append((g, p)) }
         }
-        // Only cache complete indexes so a transient network failure can be retried.
-        if !out.isEmpty, byGroup.values.allSatisfy({ !$0.isEmpty }) || byGroup.count == all.count {
+        if Self.shouldCacheIndex(failedGroups: failedGroups, productCount: out.count) {
             categoryIndex[category] = out
         }
         return out
@@ -280,7 +339,7 @@ actor TcgcsvClient {
 
     /// Japanese singles by English name (tcgcsv category 85 uses English product names and USD prices).
     /// Optionally narrows to a collector number ("Pikachu 173").
-    func searchJapaneseSingles(query: String, localId: String? = nil, limit: Int) async -> [CatalogItem] {
+    func searchJapaneseSingles(query: String, localId: String? = nil, limit: Int, setHint: String? = nil) async -> [CatalogItem] {
         let toks = Self.tokens(query).filter { $0 != "japanese" && $0 != "pokemon" }
         let wantedNumber = SearchQueryParser.normalizeLocalId(localId)
         guard !toks.isEmpty || !wantedNumber.isEmpty else { return [] }
@@ -302,12 +361,21 @@ actor TcgcsvClient {
             if ra != rb { return ra < rb }
             return (a.group.publishedOn ?? "") > (b.group.publishedOn ?? "")
         }
+        if let setHint, !setHint.isEmpty {
+            // "173/SV-P": cards from the SV-P promo set first.
+            let hint = setHint.lowercased()
+            func inHintedSet(_ m: (group: Group, product: Product)) -> Bool {
+                let g = m.group.name.lowercased()
+                return g.hasPrefix(hint) || g.contains(hint + " ") || g.contains(" " + hint)
+            }
+            matches = matches.filter(inHintedSet) + matches.filter { !inHintedSet($0) }
+        }
         return await itemsWithPrices(category: Self.japaneseCategory, language: .japanese, matches: Array(matches.prefix(limit)))
     }
 
     /// Japanese singles whose collector number matches (used for bare-number searches).
-    func searchJapaneseByNumber(_ localId: String, limit: Int) async -> [CatalogItem] {
-        await searchJapaneseSingles(query: "", localId: localId, limit: limit)
+    func searchJapaneseByNumber(_ localId: String, limit: Int, setHint: String? = nil) async -> [CatalogItem] {
+        await searchJapaneseSingles(query: "", localId: localId, limit: limit, setHint: setHint)
     }
 
     /// Sealed product search without the Worker. Searches every sealed product in the
@@ -330,8 +398,13 @@ actor TcgcsvClient {
                 collected.append((category, language, entry.group, entry.product, score))
             }
         }
+        let today = Self.todayKey()
         collected.sort { a, b in
             if a.score != b.score { return a.score < b.score }
+            // Already-released sets rank above unreleased, future-dated sets.
+            let fa = Self.isFutureRelease(a.group.publishedOn, today: today)
+            let fb = Self.isFutureRelease(b.group.publishedOn, today: today)
+            if fa != fb { return !fa }
             let pa = a.group.publishedOn ?? "", pb = b.group.publishedOn ?? ""
             if pa != pb { return pa > pb }
             return a.product.name < b.product.name
@@ -346,6 +419,22 @@ actor TcgcsvClient {
         }
         let order = top.map { "tcgcsv-\($0.category)-\($0.group.groupId)-\($0.product.productId)" }
         return out.sorted { (order.firstIndex(of: $0.id) ?? 0) < (order.firstIndex(of: $1.id) ?? 0) }
+    }
+
+    /// Today as "yyyy-MM-dd" (UTC), comparable with tcgcsv publishedOn prefixes.
+    static func todayKey(_ date: Date = Date()) -> String {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: date)
+    }
+
+    /// True when a tcgcsv publishedOn date ("2027-02-06T00:00:00") is after today.
+    static func isFutureRelease(_ publishedOn: String?, today: String) -> Bool {
+        guard let publishedOn, publishedOn.count >= 10 else { return false }
+        return String(publishedOn.prefix(10)) > today
     }
 
     /// Looks up a sealed product by UPC / EAN barcode across English and Japanese products.

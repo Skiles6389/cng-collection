@@ -62,6 +62,8 @@ final class PricingAPIClient {
     func search(query: String, type: SearchFilterType = .all, limit: Int = 30) async throws -> [CatalogItem] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
+        // Punctuation-only queries ("...", "???") can never match: skip the network entirely.
+        guard !SearchQueryParser.isPunctuationOnly(trimmed) else { return [] }
 
         if let workerBase = normalizedWorkerBaseURL() {
             var comps = URLComponents(url: workerBase.appendingPathComponent("api/search"), resolvingAgainstBaseURL: false)
@@ -141,6 +143,14 @@ final class PricingAPIClient {
         var lastError: Error?
     }
 
+    /// True for errors caused by cancelling the request (a newer search replaced this one, the view went away).
+    static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+    }
+
     /// GET returning decoded brief cards; records success/failure so callers can distinguish
     /// "no matches" from "network failed".
     private func fetchBrief(language: ItemLanguage, queryItems: [URLQueryItem], tracker: FetchTracker) async -> [CatalogItem] {
@@ -153,8 +163,11 @@ final class PricingAPIClient {
             tracker.successes += 1
             return items.filter { !PocketCardFilter.isPocketCatalogItem($0) }
         } catch {
-            tracker.failures += 1
-            tracker.lastError = error
+            // A cancelled request is not a network failure.
+            if !Self.isCancellation(error) {
+                tracker.failures += 1
+                tracker.lastError = error
+            }
             return []
         }
     }
@@ -165,7 +178,16 @@ final class PricingAPIClient {
     }
 
     /// Looks up a full TCGdex card id ("bw8-134"). Tries the preferred language first, then the other.
-    private func lookupCardId(_ cardId: String, languages: [ItemLanguage], tracker: FetchTracker) async -> [CatalogItem] {
+    /// `alternates` are tried (in order) when the primary id is not found, e.g. "svp-085" then "svp-85".
+    private func lookupCardId(_ cardId: String, languages: [ItemLanguage], tracker: FetchTracker, alternates: [String] = []) async -> [CatalogItem] {
+        for candidate in [cardId] + alternates {
+            let found = await lookupSingleCardId(candidate, languages: languages, tracker: tracker)
+            if !found.isEmpty { return found }
+        }
+        return []
+    }
+
+    private func lookupSingleCardId(_ cardId: String, languages: [ItemLanguage], tracker: FetchTracker) async -> [CatalogItem] {
         for lang in languages {
             do {
                 if let detail = try await fetchTcgDexDetail(cardId: cardId, language: lang) {
@@ -230,14 +252,75 @@ final class PricingAPIClient {
         )
     }
 
+    /// Name + collector number with a hyphen/space-insensitive fallback:
+    /// 1. TCGdex name + localId, 2. localId only, filtered by normalized name ("Mewtwo GX" == "Mewtwo-GX"),
+    /// 3. name only (when `allowNameOnlyFallback`).
+    private func searchByNameAndNumber(
+        name: String,
+        localId: String,
+        language: ItemLanguage,
+        limit: Int,
+        tracker: FetchTracker,
+        allowNameOnlyFallback: Bool
+    ) async -> [CatalogItem] {
+        let narrowed = Self.exactLocalId(
+            await fetchBrief(language: language, queryItems: [URLQueryItem(name: "name", value: name), URLQueryItem(name: "localId", value: localId)], tracker: tracker),
+            localId
+        )
+        if !narrowed.isEmpty { return Array(narrowed.prefix(limit)) }
+        let byNumber = Self.exactLocalId(
+            await fetchBrief(language: language, queryItems: [URLQueryItem(name: "localId", value: localId)], tracker: tracker),
+            localId
+        ).filter { SearchQueryParser.nameMatches($0.name, query: name) }
+        if !byNumber.isEmpty { return Array(byNumber.prefix(limit)) }
+        if allowNameOnlyFallback {
+            let byName = await fetchBrief(language: language, queryItems: [URLQueryItem(name: "name", value: name)], tracker: tracker)
+            return Array(byName.prefix(limit))
+        }
+        return []
+    }
+
+    /// Promo card ids ("svp-085") are looked up directly; when a name was given too, keep the card only if the name matches.
+    private func lookupPromo(_ parsed: ParsedSearchQuery, cardId: String, languages: [ItemLanguage], tracker: FetchTracker) async -> [CatalogItem] {
+        let found = await lookupCardId(cardId, languages: languages, tracker: tracker, alternates: parsed.alternateCardIds)
+        guard !parsed.name.isEmpty else { return found }
+        let matching = found.filter { SearchQueryParser.nameMatches($0.name, query: parsed.name) }
+        return matching.isEmpty ? found : matching
+    }
+
+    private static let promoSetPrefixes = ["svp-", "mep-", "swshp-", "smp-", "xyp-", "bwp-", "dpp-", "hgssp-"]
+
+    static func isPromoCardId(_ cardId: String) -> Bool {
+        let lower = cardId.lowercased()
+        return promoSetPrefixes.contains { lower.hasPrefix($0) }
+    }
+
+    /// Card-id query ("bw8-134", or a promo number like "SWSH050" / "SVP 085" which maps to a promo card id).
+    private func searchByCardId(_ parsed: ParsedSearchQuery, cardId: String, languages: [ItemLanguage], limit: Int, tracker: FetchTracker) async -> [CatalogItem] {
+        var found = await lookupPromo(parsed, cardId: cardId, languages: languages, tracker: tracker)
+        if languages == [.japanese, .english] { found = found.filter { $0.language == .japanese } }
+        if !found.isEmpty { return found }
+        // A promo id that doesn't exist: fall back to the collector number.
+        if Self.isPromoCardId(cardId), let localId = parsed.localId {
+            let lang: ItemLanguage = languages.first ?? .english
+            var byNumber = Self.exactLocalId(await fetchBrief(language: lang, queryItems: [URLQueryItem(name: "localId", value: localId)], tracker: tracker), localId)
+            if !parsed.name.isEmpty {
+                let matching = byNumber.filter { SearchQueryParser.nameMatches($0.name, query: parsed.name) }
+                if !matching.isEmpty { byNumber = matching }
+            }
+            return Array(byNumber.prefix(limit))
+        }
+        return []
+    }
+
     private func searchEnglish(_ parsed: ParsedSearchQuery, limit: Int, tracker: FetchTracker) async -> [CatalogItem] {
         if let cardId = parsed.cardId {
-            return await lookupCardId(cardId, languages: [.english, .japanese], tracker: tracker)
+            return await searchByCardId(parsed, cardId: cardId, languages: [.english, .japanese], limit: limit, tracker: tracker)
         }
-        // Bare collector number: "134" or "134/135".
+        // Bare collector number: "134", "134/135", "#134", "173/SV-P".
         if parsed.name.isEmpty, let localId = parsed.localId {
             let byNumber = Self.exactLocalId(await fetchBrief(language: .english, queryItems: [URLQueryItem(name: "localId", value: localId)], tracker: tracker), localId)
-            return Array(byNumber.prefix(limit))
+            return Array(Self.rankBySetHint(byNumber, hint: parsed.setHint).prefix(limit))
         }
         // Bare number without a slash ("134") is also a possible set name ("151").
         let rawIsNumber = !parsed.raw.isEmpty && parsed.raw.allSatisfy { $0.isNumber }
@@ -249,13 +332,9 @@ final class PricingAPIClient {
 
         let name = parsed.name.isEmpty ? parsed.raw : parsed.name
         if let localId = parsed.localId {
-            // Name + collector number, e.g. scanner output "Charizard ex 199/165".
-            let narrowed = Self.exactLocalId(
-                await fetchBrief(language: .english, queryItems: [URLQueryItem(name: "name", value: name), URLQueryItem(name: "localId", value: localId)], tracker: tracker),
-                localId
-            )
-            if !narrowed.isEmpty { return Array(narrowed.prefix(limit)) }
-            // Clean fallback: name only.
+            // Name + collector number, e.g. scanner output "Charizard ex 199/165" or "Mewtwo GX SV59/SV94".
+            let narrowed = await searchByNameAndNumber(name: name, localId: localId, language: .english, limit: limit, tracker: tracker, allowNameOnlyFallback: true)
+            if !narrowed.isEmpty { return narrowed }
         }
         let byName = await fetchBrief(language: .english, queryItems: [URLQueryItem(name: "name", value: name)], tracker: tracker)
         if !byName.isEmpty { return Array(byName.prefix(limit)) }
@@ -266,16 +345,32 @@ final class PricingAPIClient {
         return []
     }
 
+    /// Moves cards from the hinted promo set ("173/SV-P" -> set "SV-P") ahead of other cards with the same number.
+    static func rankBySetHint(_ items: [CatalogItem], hint: String?) -> [CatalogItem] {
+        guard let hint, !hint.isEmpty else { return items }
+        let h = hint.lowercased()
+        func inSet(_ item: CatalogItem) -> Bool {
+            let parts = item.id.split(separator: "-", maxSplits: 2).map(String.init)
+            guard parts.count == 3 else { return false }
+            let cardId = parts[2].lowercased()
+            return cardId.hasPrefix(h + "-")
+        }
+        return items.filter(inSet) + items.filter { !inSet($0) }
+    }
+
     private func searchJapanese(_ parsed: ParsedSearchQuery, limit: Int, tracker: FetchTracker) async -> [CatalogItem] {
         if let cardId = parsed.cardId {
-            return await lookupCardId(cardId, languages: [.japanese, .english], tracker: tracker).filter { $0.language == .japanese }
+            return await searchByCardId(parsed, cardId: cardId, languages: [.japanese, .english], limit: limit, tracker: tracker)
         }
         let japaneseScript = CardOCRParser.containsJapaneseScript(parsed.raw)
 
         if parsed.name.isEmpty, let localId = parsed.localId {
-            let byNumber = Self.exactLocalId(await fetchBrief(language: .japanese, queryItems: [URLQueryItem(name: "localId", value: localId)], tracker: tracker), localId)
+            let byNumber = Self.rankBySetHint(
+                Self.exactLocalId(await fetchBrief(language: .japanese, queryItems: [URLQueryItem(name: "localId", value: localId)], tracker: tracker), localId),
+                hint: parsed.setHint
+            )
             if !byNumber.isEmpty { return Array(byNumber.prefix(limit)) }
-            return await TcgcsvClient.shared.searchJapaneseByNumber(localId, limit: limit)
+            return await TcgcsvClient.shared.searchJapaneseByNumber(localId, limit: limit, setHint: parsed.setHint)
         }
         let rawIsNumber = !parsed.raw.isEmpty && parsed.raw.allSatisfy { $0.isNumber }
         if rawIsNumber {
@@ -289,11 +384,9 @@ final class PricingAPIClient {
         if japaneseScript {
             // TCGdex Japanese catalog uses Japanese card names.
             if let localId = parsed.localId {
-                let narrowed = Self.exactLocalId(
-                    await fetchBrief(language: .japanese, queryItems: [URLQueryItem(name: "name", value: name), URLQueryItem(name: "localId", value: localId)], tracker: tracker),
-                    localId
-                )
-                if !narrowed.isEmpty { return Array(narrowed.prefix(limit)) }
+                let narrowed = await searchByNameAndNumber(name: name, localId: localId, language: .japanese, limit: limit, tracker: tracker, allowNameOnlyFallback: true)
+                if !narrowed.isEmpty { return Self.rankBySetHint(narrowed, hint: parsed.setHint) }
+                return []
             }
             let byName = await fetchBrief(language: .japanese, queryItems: [URLQueryItem(name: "name", value: name)], tracker: tracker)
             if !byName.isEmpty { return Array(byName.prefix(limit)) }

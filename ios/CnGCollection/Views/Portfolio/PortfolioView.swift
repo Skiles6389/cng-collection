@@ -82,7 +82,8 @@ struct PortfolioView: View {
                                 .buttonStyle(.plain)
                                     .contextMenu {
                                         Button(role: .destructive) {
-                                            deleteItem(item)
+                                            // Ask for confirmation first (the dialog deletes via pendingDelete).
+                                            pendingDelete = item
                                         } label: {
                                             Label("Remove from Collection", systemImage: "trash")
                                         }

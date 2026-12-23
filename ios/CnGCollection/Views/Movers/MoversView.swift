@@ -55,7 +55,8 @@ struct MoversView: View {
                         }
                     }
 
-                    if isLoading {
+                    // Keep an already-loaded list visible during pull-to-refresh.
+                    if isLoading && displayedItems.isEmpty {
                         ProgressView("LOADING MOVERS...")
                             .font(CollectorTheme.display(13, weight: .bold))
                             .tracking(0.8)
